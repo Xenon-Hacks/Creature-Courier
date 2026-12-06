@@ -1,0 +1,4 @@
+{
+  "_comment": "Pages the app may open in the user's browser besides the fixed report form. forum_thread: the maintainer's release post, where people without a GitHub account can report a Wi-Fi card. Empty = not shown. Only https:// addresses are opened.",
+  "forum_thread": ""
+}

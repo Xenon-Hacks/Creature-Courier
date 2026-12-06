@@ -1,0 +1,4 @@
+# sha256 of lower-cased words that must never appear in the repo (names,
+# machine names, usernames, player names/IDs).
+# Add one with:  python3 tools/commit_guard.py --hash WORD
+# Only hashes live here; the words themselves never enter the repo.

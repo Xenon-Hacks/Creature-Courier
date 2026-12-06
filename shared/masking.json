@@ -1,0 +1,16 @@
+{
+  "_comment": "Debug-log masking rules, read by the Python core and the C# tools. 'replace' entries with a token in {braces} are filled at runtime from the machine (home folder, user name, host name). Regexes use the common subset of Python re and .NET Regex.",
+  "schema": 1,
+  "runtime_values": [
+    {"value": "{home}", "replacement": "~", "min_length": 2},
+    {"value": "{user}", "replacement": "<user>", "min_length": 3},
+    {"value": "{host}", "replacement": "<host>", "min_length": 3}
+  ],
+  "patterns": [
+    {"name": "hex-secret", "regex": "\\b[0-9A-Fa-f]{32,}\\b", "replacement": "<hex>"},
+    {"name": "mac-address", "regex": "\\b[0-9A-Fa-f]{2}(?:[:-][0-9A-Fa-f]{2}){5}\\b", "replacement": "<mac>"},
+    {"name": "windows-user-path", "regex": "(?i)\\b[A-Z]:\\\\Users\\\\[^\\\\\\s]+", "replacement": "<home>"}
+  ],
+  "zip_include": ["*.log", "*.txt"],
+  "zip_exclude": ["*.keys", "*.sav", "main", "main.*", "*.bak", "myfiles.json", "instance.json", "settings.json"]
+}

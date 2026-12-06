@@ -1,0 +1,25 @@
+{
+  "_comment": "Pinned downloads, read by the Python core and the C# Windows/stick tools. Fill version and sha256 only from the official source; installers refuse a download whose SHA-256 differs. 'get newest' is an explicit user choice and runs the checker self-test first.",
+  "schema": 1,
+  "packages": [
+    {
+      "id": "checker-library",
+      "package": "PKHeX.Core",
+      "source": "nuget",
+      "version": "26.12.2",
+      "file": "pkhex.core.<version>.nupkg",
+      "url": "https://api.nuget.org/v3-flatcontainer/pkhex.core/<version>/pkhex.core.<version>.nupkg",
+      "sha256": "af119952d80dfd333d446fc9755bbe8bcd9fe579b75a73df21d928a0cb5561de",
+      "license": "GPL-3.0",
+      "license_url": "https://github.com/kwsch/PKHeX/blob/master/LICENSE",
+      "target_framework": "net10.0"
+    }
+  ],
+  "bundled_checker": {
+    "_comment": "The checker lives in its own GPL-3.0 repository. Release packages bundle its compiled build of this commit plus that commit's source zip; the app never downloads it.",
+    "repo": "Xenon-Hacks/creature-courier-checker",
+    "commit": "eef7833e665eb71aff7c9606a16980ee43bc5127",
+    "version": "0.1.0",
+    "api": 2
+  }
+}

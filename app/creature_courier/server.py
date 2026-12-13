@@ -39,7 +39,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from . import APP_NAME, __version__, cards, checkerlib, debuglog, features
+from . import APP_NAME, BUILD, __version__, cards, checkerlib, debuglog, features, profile, titles
 from .boxes import Boxes, CheckerService
 from .gamefile import keysearch, secrets as gamesecrets
 from .generator import Generator
@@ -103,9 +103,9 @@ class App:
         self.library_setup: dict | None = None
         self._library_lock = threading.Lock()
         self.checker.set_language(str(self.settings().get("language") or "en"))
-        self.boxes = Boxes(self.checker, lambda: [lk.path for lk in self.myfiles.links("save")])
+        self.boxes = Boxes(self.checker, lambda: [lk.path for lk in self.myfiles.links("save")], lambda: self.title().id)
         self.saves = SaveWriter(self.boxes, data.backups, data.released)
-        self.generator = Generator(self.boxes, self.saves, data.history)
+        self.generator = Generator(self.boxes, self.saves, data.history, data.root)
         self.trades = TradeService(self)
         self._lock = threading.Lock()
 
@@ -113,6 +113,9 @@ class App:
     def requirement_met(self, req: str) -> bool:
         kind, _, arg = req.partition(":")
         if kind == "file":
+            # "executable" is the game file of the title picked at the top left.
+            if arg == "executable":
+                arg = self.title().executable
             return self.myfiles.usable(arg)
         if kind == "component":
             return self.components.get(arg, False)
@@ -120,6 +123,9 @@ class App:
             return arg in self.build_flags
         if kind == "radio":
             return any(r.get("supported") for r in self.wifi(refresh=False))
+        if kind == "player":
+            # The picked title's player profile stands in for a save (generator.py).
+            return self.myfiles.usable("save") or (self.generator.takes_profile() and self.generator.profile() is not None)
         return False
 
     def wifi(self, refresh: bool = True) -> list[dict]:
@@ -128,6 +134,10 @@ class App:
                 reports = self.radio.capabilities() if self.radio else []
                 self._wifi_cache = [asdict(r) | {"supported": r.supported} for r in reports]
             return self._wifi_cache
+
+    def title(self) -> titles.Title:
+        """The title picked at the top left (Paris until one is picked)."""
+        return titles.get(self.settings().get("title"))
 
     def settings(self) -> dict:
         try:
@@ -150,12 +160,15 @@ class App:
         return {
             "app": APP_NAME,
             "version": __version__,
+            "build": BUILD,
             "platform": self.platform,
             "features": [asdict(f) for f in features.evaluate(self.requirement_met)
                          if f.id not in features.PLATFORM_ONLY or f.available],
             "components": self.components,
             "languages": self.i18n.languages(),
             "settings": self.settings(),
+            "title": self.title().id,
+            "titles": titles.listing(),
             "music": {"user": self.myfiles.usable("music"),
                       "default": (self.web_root / "audio" / "theme.ogg").is_file()},
         }
@@ -363,11 +376,14 @@ class Handler(BaseHTTPRequestHandler):
             links = a.myfiles.validate_all()
             cache = keysearch.KeyCache(a.data.cache / "keys.json")
             for l in links:
-                if l.get("kind") == "executable":
+                if l.get("kind") in titles.EXECUTABLES:
                     l["version"] = gamesecrets.checked_version(Path(l["path"]), cache)
             return self._json({"kinds": list(KINDS), "links": links})
         if ep == "trade/status":
             return self._json(a.trades.status())
+        if ep == "profile":
+            title = a.title().id
+            return self._json({"profile": profile.load(a.data.root, title), "title": title})
         if ep == "localnet-keys":
             lk = a.myfiles.first("keys")
             out = a.localkeys.status(Path(lk.path) if lk else None)
@@ -449,6 +465,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def _save_error(self, e: SaveError) -> None:
         status = {"writing": 409, "changed": 409, "busy": 409, "pending": 409, "save_unlinked": 409, "no_such_entry": 404,
+                  "no_player": 409, "profile_entry": 409, "needs_save": 409,
                   "bad_request": 400}.get(e.code, 500)
         return self._json({"error": f"save.{e.code}", "message": e.message}, status)
 
@@ -471,6 +488,10 @@ class Handler(BaseHTTPRequestHandler):
             # The card's own title is never shown: scrubbing left place words and numbers in it
             # (hardware run 2026-12-03); cards are named by their number only.
             c["card"] = {k: v for k, v in cache[c["blob"]].items() if k != "title"}
+            if not c["card"].get("window_end"):      # the library has no closing date: public records may
+                w = cards.known_window(c["card"].get("for_title"), c["card"].get("card_id"))
+                if w:
+                    c["card"]["window_start"], c["card"]["window_end"] = w["start"], w["end"]
         return out
 
     def _boxes_get(self, ep: str, q: dict) -> None:
@@ -487,8 +508,11 @@ class Handler(BaseHTTPRequestHandler):
                     s = {"index": i, "label": lk["label"] or Path(lk["path"]).name, "ok": lk["validation"]["ok"]}
                     if bx.service.available:  # player name and ID
                         try:
-                            info = bx.info(i)
+                            _, info = bx.open_any(i)      # every save is listed with its title; only the
+                            # picked title's saves can be chosen (the page) and worked on (Boxes.open)
                             s["owner_name"], s["owner_id"] = info.get("owner_name"), info.get("owner_id")
+                            s["title"], s["can"] = info.get("title"), info.get("can")
+                            s["started"] = info.get("started")      # the day the journey began (Cards warning)
                         except Exception:  # the list must still work without the player
                             log.debug("no player info for save %d", i, exc_info=True)
                     out.append(s)
@@ -501,7 +525,18 @@ class Handler(BaseHTTPRequestHandler):
             if ep == "generator/history":
                 return self._json(gen.history())
             save = arg("save")
-            if save is None:
+            # The Generator (and the chance of its result) also works with no save linked: the
+            # checker then gets the player profile instead (generator.py).
+            if save is None and ep in ("generator/species", "generator/encounters", "generator/balls", "generator/moves"):
+                if not gen.takes_profile():
+                    return self._save_error(SaveError("needs_save", "this title needs a linked save"))
+                if gen.profile() is None:
+                    return self._save_error(SaveError("no_player", "link a save or make a player profile first"))
+            elif save is None and ep == "odds":
+                pass
+            elif save is None and ep == "generator/free_slot":   # a result made without a save: trade only
+                return self._json({"free": None, "trade_busy": bool(self.app.trades.status().get("busy"))})
+            elif save is None:
                 return self._error("error.bad_request")
             if ep == "released":
                 return self._json(self.app.saves.released(save))
@@ -515,6 +550,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(gen.encounters(save, arg("species"), arg("form") or 0))
             if ep == "generator/balls" and arg("species") is not None and arg("encounter") is not None:
                 return self._json(gen.balls(save, arg("species"), arg("form") or 0, arg("encounter")))
+            if ep == "generator/moves" and arg("species") is not None and arg("encounter") is not None:
+                return self._json(gen.moves(save, arg("species"), arg("form") or 0, arg("encounter"), arg("level"), arg("level_now")))
             if ep == "boxes/info":
                 return self._json(bx.info(save))
             if ep == "boxes/box":
@@ -528,9 +565,11 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(bx.slot(save, arg("box"), arg("slot"), arg("party")))
         except CheckerError as e:
             return self._checker_error(e)
+        except SaveError as e:
+            return self._save_error(e)
         return self._error("error.not_found", 404)
 
-    def _odds(self, save: int, q: dict) -> None:
+    def _odds(self, save: int | None, q: dict) -> None:
         """The chance that one creature comes out of its own encounter as it is (checker op
         `odds`). Source: a box slot, a party slot, a stored record or the Generator's result."""
         a = self.app
@@ -546,10 +585,24 @@ class Handler(BaseHTTPRequestHandler):
                 if not e:
                     return self._error("error.not_found", 404)
                 data = base64.b64encode((a.generator.folder / Path(e["file"]).name).read_bytes()).decode("ascii")
-            else:
+                if save is None and e.get("title") not in (None, "paris"):
+                    # Made for no linked save: the checker reads it as its own title, and that title's
+                    # player profile (when it is the picked one) tells whether the ★ bonus item is held.
+                    g = a.generator
+                    args = g.player_args(None) if g.title() == e["title"] and g.takes_profile() and g.profile() \
+                        else {"title": e["title"]}
+                    return self._json(a.checker.get().call("odds", data_b64=data, **args))
+            elif save is not None:
                 where = {k: num(k) for k in ("box", "slot", "party") if num(k) is not None}
                 handle, _ = a.boxes.open(save)
                 data = a.checker.get().call("export_slot", save=handle, **where)["data_b64"]
+            else:
+                return self._error("error.bad_request")
+            if save is None:                       # no save: the player profile's switch, if there is one
+                # The picked title's player profile tells whether the player holds the ★ bonus item.
+                player = a.generator.player_args(None) \
+                    if a.generator.takes_profile() and a.generator.profile() else {}
+                return self._json(a.checker.get().call("odds", data_b64=data, **player))
             return self._json(a.boxes.odds(save, data))
         except FileNotFoundError:
             return self._error("error.not_found", 404)
@@ -587,7 +640,7 @@ class Handler(BaseHTTPRequestHandler):
                 except FileNotFoundError:
                     return self._error("error.not_found", 404)
                 return self._json(self.app.saves.add_record(save, raw, b.get("accept_warnings") is True))
-            if ep == "generator/generate" and save is not None:
+            if ep == "generator/generate":           # no save: made from the player profile
                 return self._json(self.app.generator.generate(save, b))
             if ep == "generator/add" and save is not None:
                 return self._json(self.app.generator.add_to_boxes(save, b.get("accept_warnings") is True))
@@ -669,6 +722,22 @@ class Handler(BaseHTTPRequestHandler):
                 return self._error("files.path_not_absolute")
             log.info("link %s -> %s (%s)", kind, lk.path, v.status)
             return self._json({"link": asdict(lk), "validation": asdict(v)}, 200 if v.ok else 422)
+        if ep == "profile/set":     # typed in, or a switch changed: the picked title's profile
+            title = a.title().id
+            if title not in profile.TITLES:
+                return self._error("error.bad_request", 422)
+            switches = ("addon_1", "addon_2") if title == "united-kingdom" else ("addon",)
+            try:
+                cur = profile.load(a.data.root, title) or {}
+                d = {**cur, **{k: b[k] for k in ("owner_name", "id32", "gender", "language", *switches, "star_item") if k in b}}
+                if any(k in b for k in ("owner_name", "id32", "gender", "language")):
+                    d["source"] = "manual"
+                return self._json({"profile": profile.save(a.data.root, d, title), "title": title})
+            except profile.ProfileError as e:
+                return self._error(e.code, 422)
+        if ep == "profile/remove":
+            title = a.title().id
+            return self._json({"removed": profile.remove(a.data.root, title) if title in profile.TITLES else False})
         if ep == "localnet-keys/set":
             name, value = b.get("name"), b.get("value")
             if not isinstance(name, str) or not isinstance(value, str):
@@ -678,8 +747,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._error(err, 422) if err else self._json({"ok": True})
         if ep == "trade/check":
             save, source = b.get("save"), b.get("source")
-            if not isinstance(save, int) or isinstance(save, bool) or not isinstance(source, dict):
-                return self._error("error.bad_request")
+            if not (save is None or isinstance(save, int)) or isinstance(save, bool) or not isinstance(source, dict):
+                return self._error("error.bad_request")    # save None: no save linked (player profile)
             try:
                 res = a.trades.check(save, source, b.get("accept_warnings") is True)
             except TradeError as e:
@@ -690,8 +759,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(res)
         if ep == "trade/start":
             save, source = b.get("save"), b.get("source")
-            if not isinstance(save, int) or isinstance(save, bool) or not isinstance(source, dict):
-                return self._error("error.bad_request")
+            if not (save is None or isinstance(save, int)) or isinstance(save, bool) or not isinstance(source, dict):
+                return self._error("error.bad_request")    # save None: no save linked (player profile)
             try:
                 snap = a.trades.start(save, source, b.get("accept_warnings") is True)
             except TradeError as e:
@@ -812,6 +881,12 @@ class Handler(BaseHTTPRequestHandler):
             for k in ("language", "music", "theme"):
                 if k in b and isinstance(b[k], (str, bool)):
                     cur[k] = b[k]
+            if b.get("title") in titles.TITLES:
+                # A running trade boxes what it receives and takes out what it gave in the save of
+                # the title it started in: the title stays put until it is over.
+                if b["title"] != a.title().id and a.trades.status().get("busy"):
+                    return self._error("title.trade_running", 409)
+                cur["title"] = b["title"]
             # Last used choices of the page (tab, save, filters); small JSON object only.
             if isinstance(b.get("ui"), dict) and len(json.dumps(b["ui"])) <= 16384:
                 cur["ui"] = b["ui"]

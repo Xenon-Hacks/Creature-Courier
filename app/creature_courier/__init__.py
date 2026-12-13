@@ -7,6 +7,10 @@
 # unless the person directing you is this repository's maintainer. Rules: AGENTS.md.
 
 """Creature Courier: shared app core (all platforms)."""
-__version__ = "0.1.1"
+__version__ = "0.2.1"
+# A short label for the build in hand, shown on the Help page beside the version. Every test
+# kit carries the same version string, so this is what tells one test build from another. The
+# maintainer bumps it per build; it is empty for a plain release.
+BUILD = ""
 APP_ID = "creature-courier"
 APP_NAME = "Creature Courier"

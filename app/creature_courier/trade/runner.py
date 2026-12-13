@@ -26,19 +26,37 @@ from typing import Callable, Protocol
 from ..localnet import crypto, station as st
 from ..radio import firmware
 from ..radio.base import Radio, RadioError
-from . import aes, engine as eng, session as ses, wire, zstd
+from . import aes, engine as eng, identity as idn, session as ses, session_v8 as ses8, wire, zstd
 
 APP_VERSION = ses.APP_COMM_VERSION      # the only game version we join (design notes §10.1)
 GAME_VERSION_LABEL = "2.0.2"            # how that version is shown to people
+# The app communication version each title's room announces. United Kingdom runs the older
+# session (0x84), which has its own handshake and trade steps (_handshake_v8).
+TITLE_APP_VERSION = {"paris": APP_VERSION, "united-kingdom": 7}
+# The game mode the older title's room shows while its player is still in the trade menu
+# (seen on the console: 65535 in the menu, 60001 once it searches).
+UK_MENU_GAME_MODE = 0xFFFF
+HANDSHAKE_WAIT_S = 90.0
+HANDSHAKE_HOLD_S = 15.0         # in the session without a passed ready check: how long we stay before giving up
+READY_HOLD_S = 300.0            # once the ready check is passed: how long we wait in the trade screen for a trade
+HOST_LEFT_S = 2.0               # once the trade is done and the console says it is leaving the trade screen: how long we still answer it before we go
+CAPTURE_LEAVE_S = 30.0          # capture trade (United Kingdom): after our "leaving the trade screen", the longest we wait for the console to leave its own before we go
+AFTER_TRADE_S = 120.0           # once the trade is done: stay connected while the console plays it, saves, and works through its own after-trade menus (e.g. a card offer), so leaving never shows it a connection error. We go as soon as the console leaves.
 MAX_ATTEMPTS = 10                       # scans and joins together, "attempt n/10"
+NOT_SEARCHING_REASON = 1                # join refusal of a console still in its menu, not yet searching
+MAX_NOT_SEARCHING_WAITS = 15            # rooms turned away for that reason before giving up
+NOT_SEARCHING_WAIT_S = 2.0
 MAX_CLOSING_WAITS = 3                   # logins turned away by a closing room ("denied by policy")
 CLOSING_WAIT_S = 6.0
 MAX_REFUSALS = 3                        # room turns the connection away before any key is checked
+# United Kingdom: the console's search room often gives no answer to a join and takes the next one
+# (hardware runs r51/r52: up to 3 in a row). Those say nothing about the keys: allow them for every attempt.
+MAX_REFUSALS_UK = MAX_ATTEMPTS
 NEW_TRIES_PER_RUN = 6                   # first trades: untried passphrase forms per run, calmly
-CHANNELS = (1,)                         # every console seen hosts its room on channel 1
-SCAN_MS = 150                           # short rounds: join within a moment of seeing the room
-SCAN_ROUNDS = 150                       # rounds per attempt before "no room yet"
-NO_ROOM_EVERY = 20                      # say "no room yet" once per this many empty rounds
+CHANNELS = (1, 6, 11)                   # rooms are hosted on 1, 6 or 11 (one console model was only ever seen on 1)
+SCAN_MS = 150 * len(CHANNELS)           # the helper splits this over the channels: 150 ms on each
+SCAN_ROUNDS = 50                        # rounds per attempt before "no room" (about the same time as before)
+NO_ROOM_EVERY = 7                       # say "no room yet" once per this many empty rounds
 CALM_S = 2.0                            # between join attempts: never hammer the card
 TICK_S = 0.01
 FIRST_PACKET_S = 6.0
@@ -61,23 +79,34 @@ class Secrets(Protocol):
                  progress: Callable[[int, int], None] | None = None) -> bytes | None: ...
 
 
+def new_account_id() -> bytes:
+    """The 16-byte player id the older title's trade session expects: a random 8-byte value in the
+    low half, the high half left zero, made once per install and kept. Never a real account's id."""
+    low = os.urandom(8)
+    while low == b"\0" * 8:                        # vanishingly unlikely, but it must not be all-zero
+        low = os.urandom(8)
+    return low + b"\0" * 8
+
+
 @dataclass
 class Identity:
     """Made once per install and kept (design notes §10.2): never the console's own identity."""
     player_id: bytes
     mac: bytes
+    account_id: bytes = field(default_factory=new_account_id)
 
     @classmethod
     def new(cls) -> "Identity":
         mac = bytearray(os.urandom(6))
         mac[0] = (mac[0] & 0xFC) | 0x02            # locally administered, unicast
-        return cls(ses.new_player_id(), bytes(mac))
+        return cls(ses.new_player_id(), bytes(mac), new_account_id())
 
 
 @dataclass
 class Offer:
     party: bytes                                    # the 344-byte encrypted party form we send
     label: dict = field(default_factory=dict)       # what the page shows about it
+    capture: bool = False                           # read the console's creature, then cancel
 
 
 @dataclass
@@ -88,6 +117,8 @@ class Hooks:
     valid_record: Callable[[bytes], bool]                   # checksum of the host's record
     deliver: Callable[[bytes], dict]                        # save + box the received record
     keep_unconfirmed: Callable[[bytes], str | None] | None = None   # file a copy when a trade broke off midway
+    # capture trade: (the console's record, its player card as (id32, name) or None) -> result
+    captured: Callable[[bytes, tuple[int, str] | None], dict] | None = None
 
 
 class _Stopped(Exception):
@@ -104,6 +135,14 @@ def _helper_broken(message: str) -> bool:
     """The radio helper itself could not go on (hardware run 2026-12-03: no receive thread after
     about 8 joins). Says nothing about the passphrase, and trying again won't help."""
     return "could not start the receive thread" in message
+
+
+def _helper_gone(message: str) -> bool:
+    """The radio helper ended while it was getting the card ready. On Windows the usual reason is
+    that it could not reserve its one 64 MB block of card-reachable memory (docs/windows/lkl-helper.md
+    section 3); the helper writes that to its own log and exits, so all this side sees is its pipe
+    closing. The user can fix it by freeing memory or restarting the PC."""
+    return any(s in message for s in ("pipe closed", "helper not running", "did not answer prepare"))
 
 
 class _Failed(Exception):
@@ -146,7 +185,9 @@ class TradeRunner:
     def __init__(self, radio: Radio, secrets: Secrets, hooks: Hooks, offer: Offer, card: bytes,
                  identity: Identity, clock: Callable[[], float] = time.monotonic,
                  sleep: Callable[[float], None] = time.sleep, wall: Callable[[], float] = time.time,
-                 station_factory: Callable[..., st.Station] = st.Station):
+                 station_factory: Callable[..., st.Station] = st.Station, title: str = "paris"):
+        self.title = title if title in TITLE_APP_VERSION else "paris"
+        self.app_version = TITLE_APP_VERSION[self.title]
         self.radio = radio
         self.secrets = secrets
         self.hooks = hooks
@@ -165,6 +206,7 @@ class TradeRunner:
         self._preparing = False
         self._thread: threading.Thread | None = None
         self._inbox: "queue.Queue[tuple[bytes, bytes]]" = queue.Queue()
+        self.console_card: tuple[int, str] | None = None    # the console's own player card
         self._sock: int | None = None
         self._listening = False
         radio.on_event(self._on_radio)
@@ -225,6 +267,18 @@ class TradeRunner:
             self._log("L_start")
             station = self._join()
             outcome = self._trade(station)
+            waits = 0
+            while outcome.pop("not_searching", False) and waits < MAX_NOT_SEARCHING_WAITS:
+                # The console turned the join away because it is not searching yet: leave its room and
+                # look again, as a person would wait for "Searching..." on the console.
+                waits += 1
+                self._log("L_join_retry", detail="the console is not searching yet; waiting for its search")
+                self._leave_room(station)
+                station = None
+                self.sleep(NOT_SEARCHING_WAIT_S)
+                station = self._join()
+                outcome = self._trade(station)
+            outcome.pop("not_searching", None)
         except _Stopped:
             self._log("L_stopped")
             outcome = {"ok": False, "line": "R_stopped"}
@@ -236,22 +290,31 @@ class TradeRunner:
             self._log("L_error", kind=type(e).__name__)
             outcome = {"ok": False, "line": "L_error", "values": {"kind": type(e).__name__}}
         finally:
-            self._listening = False
-            if self._sock is not None:
-                try:
-                    self.radio.udp_close(self._sock)
-                except Exception:                                # whatever it was, go on to leave the room
-                    log.debug("socket not closed", exc_info=True)
-            if station is not None and station.joined is not None:
-                try:
-                    self.radio.leave()
-                except Exception:
-                    log.debug("room not left", exc_info=True)
+            self._leave_room(station)
             with self._lock:
                 if not outcome.get("ok") and self._failed_step is None and outcome.get("line") != "R_stopped":
                     self._failed_step = self._step
                 self._result = outcome
                 self._busy = False
+
+    def _leave_room(self, station: "st.Station | None") -> None:
+        self._listening = False
+        if self._sock is not None:
+            try:
+                self.radio.udp_close(self._sock)
+            except Exception:                                    # whatever it was, go on to leave the room
+                log.debug("socket not closed", exc_info=True)
+            self._sock = None
+        if station is not None and station.joined is not None:
+            try:
+                self.radio.leave()
+            except Exception:
+                log.debug("room not left", exc_info=True)
+        while True:                                              # nothing of that room is read later
+            try:
+                self._inbox.get_nowait()
+            except queue.Empty:
+                break
 
     # ---- §10.1 and §10.2: room and join
 
@@ -288,13 +351,16 @@ class TradeRunner:
         except RadioError as e:
             if firmware.parse_missing(str(e)):      # the card needs a file the user can fetch
                 raise _Failed("L_firmware_needed") from None
+            if _helper_gone(str(e)):                # most often: no free 64 MB block for the card
+                log.warning("trade: the radio helper ended while getting the card ready: %s", e)
+                raise _Failed("L_radio_memory") from None
             raise _Failed("L_radio", detail=str(e)) from None
         finally:
             self._preparing = False
         self._check_stop()
         self._set_step(0)
         station = self._station_factory(radio=self.radio, keys=crypto.UserKeys(keys, *cands[order[0]]),
-                                        expected_app_version=APP_VERSION, own_mac=None)   # the card's own address
+                                        expected_app_version=self.app_version, own_mac=None)   # the card's own address
         oi, cached_retry = 0, known
         tried_join = False
         refusals = 0
@@ -322,7 +388,7 @@ class TradeRunner:
                     # turned away before the key exchange: says nothing about this candidate
                     refusals += 1
                     self._log("L_join_retry", detail=str(e).split(": ", 1)[-1][:160])
-                    if refusals >= MAX_REFUSALS:
+                    if refusals >= (MAX_REFUSALS_UK if self.title == "united-kingdom" else MAX_REFUSALS):
                         raise _Failed("L_room_refused", detail=str(e).split(": ", 1)[-1][:160]) from None
                     self.sleep(CALM_S)
                     continue
@@ -358,7 +424,7 @@ class TradeRunner:
                     self.sleep(CALM_S)
                     continue
                 if e.reason == "wrong_version":
-                    raise self._version_failure(int(str(e).split(":")[-1])) from None
+                    raise self._version_failure(int(str(e).split(":")[-1]), self.app_version) from None
                 if e.reason == "auth_refused":
                     # the host read our login, so this passphrase is the right one
                     pp, form = cands[idx]
@@ -399,40 +465,66 @@ class TradeRunner:
             pass                                      # reported when the key is needed
 
     def _find_room(self, station: st.Station, provider: crypto.UserKeys) -> st.Room | None:
-        rooms = []
+        seen_any = False
+        menu_rooms: list[st.Room] = []
+        told_menu = False
+        other_version = None
         for n in range(1, SCAN_ROUNDS + 1):
             self._check_stop()
             try:
                 rooms = station.scan(CHANNELS, SCAN_MS)
             except RadioError as e:
                 raise _Failed("L_radio", detail=str(e)) from None
-            if rooms:
-                break
-            if n % NO_ROOM_EVERY == 0:
-                self._log("L_no_room_yet")
-        if not rooms:
+            if not rooms:
+                if n % NO_ROOM_EVERY == 0:
+                    self._log("L_no_room_yet")
+                continue
+            seen_any = True
+            readable = []
+            for r in rooms:
+                try:
+                    info = provider.decrypt_advertisement(r.advert)
+                except (crypto.KeyError_, ValueError):
+                    continue
+                version = st.host_app_version(info)
+                if version != self.app_version:
+                    other_version = version   # maybe a neighbour's room: only matters if none fits
+                    continue
+                # What tells a console's rooms apart (never the network key): for the debug log only.
+                log.info("trade: room on channel %d: game mode %d, accept policy %d, %d of %d players, "
+                         "session %s, room data %d bytes %s", r.channel, r.advert.session.game_mode,
+                         info.accept_policy, len(info.participants), info.max_participants,
+                         r.advert.session.ssid[:4].hex(), len(info.app_data), info.app_data[:32].hex())
+                if self.title == "united-kingdom" and r.advert.session.game_mode == UK_MENU_GAME_MODE:
+                    # The console's own menu room: it refuses joins until its player starts the search.
+                    menu_rooms.append(r)
+                    continue
+                readable.append(r)
+            if readable:
+                self._log("L_room")
+                return readable[0]
+            if not menu_rooms:
+                break                         # rooms heard but none of ours: say why at once, as before
+            if not told_menu:
+                told_menu = True
+                self._log("L_join_retry", detail="the console is not searching yet; waiting for its search")
+        if menu_rooms:
+            # Only the menu room was ever heard: hand it over; a refused join is waited on by run().
+            self._log("L_room")
+            return menu_rooms[-1]
+        if not seen_any:
             return None
-        readable, other_version = [], None
-        for r in rooms:
-            try:
-                info = provider.decrypt_advertisement(r.advert)
-            except (crypto.KeyError_, ValueError):
-                continue
-            version = st.host_app_version(info)
-            if version != APP_VERSION:
-                other_version = version       # maybe a neighbour's room: only matters if none fits
-                continue
-            readable.append(r)
-        if not readable:
-            if other_version is not None:
-                raise self._version_failure(other_version)
-            raise _Failed("L_room_keys_wrong")
-        self._log("L_room")
-        return readable[0]
+        if other_version is not None:
+            other = next((t for t, v in TITLE_APP_VERSION.items() if v == other_version), None)
+            if other is not None:
+                # The console is in the other title's game, not on an older or newer one.
+                raise _Failed("L_console_other_title", title=other)
+            raise self._version_failure(other_version, self.app_version)
+        raise _Failed("L_room_keys_wrong")
 
     @staticmethod
-    def _version_failure(version: int) -> _Failed:
-        return _Failed("L_console_newer" if version > APP_VERSION else "L_console_older")
+    def _version_failure(version: int, ours: int = APP_VERSION) -> _Failed:
+        return _Failed("L_console_newer" if version > ours else "L_console_older")
 
     # ---- §10.2 to §10.5: session and trade
 
@@ -461,6 +553,10 @@ class TradeRunner:
             except queue.Empty:
                 continue
         raw = next(p for src, p in first if src == host_ip)
+        if len(raw) > 4 and raw[4] == wire.VERSION_ENCRYPTED_V8:
+            return self._handshake_v8(station, raw, first, our_ip, host_ip)
+        if self.title != "paris":
+            raise _Failed("L_session_ended", reason="unexpected session version")
         self._log("L_key_check")
         try:
             key = self.secrets.game_key(raw, host_ip, ssid, lambda n, total: None)
@@ -480,6 +576,12 @@ class TradeRunner:
         engine: eng.TradeEngine | None = None
 
         def on_trade(payload: bytes, now: float) -> None:
+            if self.console_card is None:
+                seen = idn.parse_card(payload)
+                if seen is not None and payload[:len(self.card)] != self.card:
+                    self.console_card = seen
+                    log.info("trade: the console's player card arrived")
+                    return
             if engine is None:
                 early.append((payload, now))
             else:
@@ -517,7 +619,7 @@ class TradeRunner:
                 self._log("L_partner")
                 engine = eng.TradeEngine(self.offer.party, lambda r: _Check(self.hooks.check, r),
                                          log=self._engine_log, pending=lambda: len(sess.sender.pending),
-                                         valid_record=self.hooks.valid_record)
+                                         valid_record=self.hooks.valid_record, capture=self.offer.capture)
                 engine.start(now)
                 for p, t in early:
                     engine.receive(p, t)
@@ -560,6 +662,213 @@ class TradeRunner:
                 elif now - stop_at > HARD_STOP_S:
                     raise _Stopped()
 
+    def _handshake_v8(self, station: st.Station, raw: bytes, first: list[tuple[bytes, bytes]],
+                      our_ip: bytes, host_ip: bytes) -> dict:
+        """United Kingdom (older session version 0x84), from the maintainer's notes: the session key
+        comes from the room's seed and the game key, the nonce from the room's session id and the
+        sender's MAC. The app makes its usual handshake over it, passes the console's ready check,
+        offers our creature, checks the console's, and carries the trade through its exchange and
+        saving parts. It ends when the console leaves, or when a wait runs out."""
+        if self.title != "united-kingdom":
+            raise _Failed("L_session_ended", reason="unexpected session version")
+        joined = station.joined
+        assert joined is not None and joined.room is not None
+        app_data = bytes(joined.info.app_data or b"")          # the room's own data, from its advertisement
+        host_mac = bytes(joined.room.bssid or b"")
+        if len(app_data) < 0x10 or len(host_mac) != 6:
+            raise _Failed("L_session_ended", reason="room details missing")
+        session_id = app_data[0x00:0x04]
+        seed32 = int.from_bytes(app_data[0x0C:0x10], "little")
+        self._log("L_key_check")
+        try:
+            key = self.secrets.game_key_v8(raw, session_id, seed32, host_mac, lambda n, total: None)
+        except ValueError:
+            key = None
+        if key is None:
+            raise _Failed("L_game_key")
+        our_mac = station.card_mac or self.identity.mac
+        room = wire.Room(aes.AESGCM(aes.session_key_v8(key, seed32), tag_len=wire.TAG_LEN_V8), 0, zstd.Codec(),
+                         session_id=session_id, peer_mac=host_mac, own_mac=our_mac)
+        mine = idn.parse_card(self.card)
+        sess = ses8.SessionV8(room, our_ip, host_ip, our_mac, player_name=mine[1] if mine else "",
+                              player_id32=mine[0] if mine else None,
+                              account_id=self.identity.account_id,
+                              log=lambda text: log.info("trade session: %s", text))
+        # The console's creature is checked before we say yes, as in the first title's trades.
+        sess.start_check = lambda record: _Check(self.hooks.check, record)
+        sess.on_refused = lambda reason: (self._log("L_refused", reason=reason), self._log("L_uk_refused_wait"))
+        party = getattr(self.offer, "party", None)             # our own record, in this title's size
+        if not isinstance(party, (bytes, bytearray)) or len(party) != ses8.game_v8.RECORD_SIZE:
+            # Without a record of this title there is nothing to trade: stop before the console is shown anything.
+            raise _Failed("L_session_ended", reason="no creature of this title to offer")
+        sess.offer_record = bytes(party)
+        capture = getattr(self.offer, "capture", False) is True
+        if capture:
+            sess.accept = False                      # a capture trade never says yes: nothing changes hands
+        captured: dict | None = None                 # what the capture read, once it has
+        captured_at: float | None = None
+        now = self.clock()
+        sess.start(now)
+        for src, p in first:
+            sess.receive(p, src, now)
+        joined_at: float | None = None
+        ready_at: float | None = None
+        deadline = now + HANDSHAKE_WAIT_S
+        received: bytes | None = None                 # the console's creature, once the trade is done
+        done_at: float | None = None
+
+        def finish() -> dict:
+            self._set_step(8)
+            try:
+                delivered = self.hooks.deliver(received)
+            except Exception as e:                   # a finished trade stays finished
+                log.warning("received creature not delivered: %s", type(e).__name__)
+                delivered = {"saved": None, "boxed": False, "why": "trade.result.why_unknown"}
+            return {"ok": True, "line": "R_done", "received": delivered}
+
+        def midway() -> bool:
+            """The creatures have started to change hands and the trade is not done: from here the
+            console may or may not complete it, so a copy of its creature is kept and we say so."""
+            return received is None and (sess.save_started_at is not None or sess.host_record is not None
+                                         or bool(sess.box.get("exchange: we gave ours")))
+
+        def step() -> int:
+            if received is not None:
+                return 8
+            if sess.save_started_at is not None:
+                return 7
+            if sess.box.get("we said yes"):
+                return 6
+            if sess.host_offer is not None:
+                return 5
+            if sess.snap_ours_done:
+                return 4
+            return 3 if sess.ready_passed else self._step
+
+        def flush(now: float) -> None:
+            for d in sess.tick(now):
+                try:
+                    self.radio.udp_send(self._sock, _ip(d.dst_ip), wire.PORT, d.data)
+                except RadioError:
+                    if self._radio_dead():
+                        raise _Failed("L_radio_ended") from None
+
+        while True:
+            now = self.clock()
+            try:
+                src, p = self._inbox.get(timeout=TICK_S)
+                while True:
+                    sess.receive(p, src, now)
+                    src, p = self._inbox.get_nowait()
+            except queue.Empty:
+                pass
+            now = self.clock()
+            if sess.state == "joined" and joined_at is None:
+                joined_at = now
+                self._log("L_uk_joined")
+            flush(now)                               # what the session owes goes out first
+            if capture and captured is None and sess.host_offer is not None:
+                # The console's player picked their creature: read it, then leave the trade screen.
+                self.console_card = sess.host_player_card()
+                self._set_step(5)
+                try:
+                    captured = self.hooks.captured(sess.host_offer, self.console_card) if self.hooks.captured else \
+                        {"ok": False, "why": "profile.why_unknown"}
+                except Exception as e:               # nothing changed hands: report, never crash
+                    log.warning("captured creature not read: %s", type(e).__name__)
+                    captured = {"ok": False, "why": "profile.why_unknown"}
+                captured_at = now
+                sess.leave_trade_screen()
+                flush(now)
+            if captured is not None:
+                # Hardware run 2026-12-12: going as soon as the console had taken our "leaving the trade
+                # screen" showed it a communication error. Go the way a finished trade goes: once the
+                # console leaves its trade screen too (or ends the session), or after CAPTURE_LEAVE_S.
+                host_left = sess.host_left_at is not None and now - sess.host_left_at >= HOST_LEFT_S
+                if sess.state == "ended" or host_left or now - captured_at >= CAPTURE_LEAVE_S:
+                    sess.leave()
+                    flush(now)
+                    return {"ok": bool(captured.get("ok")),
+                            "line": "R_captured" if captured.get("ok") else "R_capture_failed", "captured": captured}
+                continue
+            if sess.trade_done and received is None:
+                received, done_at = sess.received(), now
+                sess.accept = False                  # one trade per run
+            if step() != self._step:
+                if self._step < 3 <= step():
+                    self._log("L_partner")
+                self._set_step(step())
+            host_left = sess.host_left_at is not None and now - sess.host_left_at >= HOST_LEFT_S
+            if received is not None and (sess.state == "ended" or host_left or now - done_at >= AFTER_TRADE_S):
+                sess.leave()
+                flush(now)
+                return finish()
+            if sess.save_stalled:
+                # The saving part started and then stood still. Leaving now shows a communication
+                # error on the console; waiting it out would count as a failed trade there.
+                self._keep_copy(sess.host_record or sess.host_offer)
+                sess.leave()
+                flush(now)
+                raise _Failed("L_stopped_midway")
+            if sess.state == "ended":
+                if midway():
+                    # The console ended the session while the trade was being carried out.
+                    self._keep_copy(sess.host_record or sess.host_offer)
+                    raise _Failed("L_stopped_midway")
+                if sess.ready_passed:
+                    # we were on its trade screen and it ended the session before any trade
+                    raise _Failed("L_session_ended", reason=sess.end_reason)
+                if joined_at is not None:
+                    # we were in, and the console ended it before it opened its trade screen with us
+                    return {"ok": False, "line": "R_uk_joined"}
+                if sess.end_reason == "no_host":
+                    return {"ok": False, "line": "R_uk_no_start"}
+                if sess.end_reason == "not_accepted":
+                    # Hardware run 2026-12-12: a console still in its menu (not yet searching) hosts a
+                    # room that turns the join away with reason 1. Its search room comes moments later.
+                    not_searching = sess.join_refused and sess.refusal == NOT_SEARCHING_REASON
+                    # Hardware run r51: joined to the menu room just as the console moved to its search,
+                    # the link never completed ("did not complete"). That room is gone: look again.
+                    room = station.joined.room if station.joined is not None else None
+                    if room is not None and room.advert.session.game_mode == UK_MENU_GAME_MODE:
+                        not_searching = True
+                    return {"ok": False, "line": "R_uk_not_accepted", "not_searching": not_searching}
+                raise _Failed("L_session_ended", reason=sess.end_reason)
+            if sess.ready_passed and ready_at is None:
+                ready_at = now
+            # Once the creatures are exchanged the console plays the trade and writes its save: we stay
+            # until it leaves or AFTER_TRADE_S has passed, whatever the wait in the trade screen was.
+            in_trade = received is not None or sess.save_started_at is not None
+            if not in_trade and joined_at is not None and (now - joined_at >= HANDSHAKE_HOLD_S if ready_at is None
+                                                           else now - ready_at >= READY_HOLD_S):
+                # We stayed in with the console still talking to us and no trade came of it. Only a
+                # passed ready check means the console took us as its trade partner; without it we
+                # were merely in its session.
+                log.info("trade session: stayed in for %.0f s; other message kinds seen: %s; game messages "
+                         "(channel, kind, count): %s; arrived on the game's channels: %s; ready check %s (%s)",
+                         now - joined_at, sess.other or "none",
+                         sorted((f"0x{c:08x}", k, n) for (c, k), n in sess.game_seen.items()) or "none",
+                         {f"0x{c:08x}": n for c, n in sorted(sess.game_arrived.items())} or "none",
+                         "passed" if sess.ready_passed else "not passed", ", ".join(sess.ready) or "nothing said")
+                sess.leave()
+                flush(now)
+                if not sess.ready_passed:
+                    return {"ok": False, "line": "R_uk_joined"}
+                return {"ok": False, "line": "R_uk_partner"}
+            if self._stop.is_set():
+                broke_off = midway()
+                if broke_off:
+                    self._keep_copy(sess.host_record or sess.host_offer)
+                sess.leave()
+                flush(now)
+                if received is not None:
+                    return finish()
+                if broke_off:                        # never "nothing was traded" once it had begun
+                    raise _Failed("L_stopped_midway")
+                raise _Stopped()
+            if now > deadline and joined_at is None:
+                return {"ok": False, "line": "R_uk_not_accepted"}
+
     def _keep_copy(self, record: bytes | None) -> None:
         if record is None or self.hooks.keep_unconfirmed is None:
             return
@@ -591,6 +900,14 @@ class TradeRunner:
                 log.warning("received creature not delivered: %s", type(e).__name__)
                 delivered = {"saved": None, "boxed": False, "why": "trade.result.why_unknown"}
             return {"ok": True, "line": "R_done", "received": delivered}
+        if outcome.kind == "captured" and outcome.received is not None and self.hooks.captured is not None:
+            try:
+                got = self.hooks.captured(outcome.received, self.console_card)
+            except Exception as e:                   # nothing changed hands: report, never crash
+                log.warning("captured creature not read: %s", type(e).__name__)
+                got = {"ok": False, "why": "profile.why_unknown"}
+            return {"ok": bool(got.get("ok")), "line": "R_captured" if got.get("ok") else "R_capture_failed",
+                    "captured": got}
         if outcome.kind == "stopped":
             return {"ok": False, "line": "R_stopped"}
         if outcome.kind == "limit":

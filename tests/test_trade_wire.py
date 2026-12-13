@@ -201,3 +201,81 @@ class PlayerCard(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class Cipher16:
+    """Stand-in with a 16-byte tag, for the older (0x84) packet format tests. Made-up, not crypto."""
+    def seal(self, nonce, pt):
+        import zlib as _z
+        return bytes(b ^ nonce[0] for b in pt), (struct.pack(">Q", _z.crc32(nonce + pt)) * 2)
+
+    def open(self, nonce, ct, tag):
+        import zlib as _z
+        pt = bytes(b ^ nonce[0] for b in ct)
+        if (struct.pack(">Q", _z.crc32(nonce + pt)) * 2) != tag:
+            raise ValueError("authentication failed")
+        return pt
+
+
+MAC_A = bytes.fromhex("020000000001")
+MAC_B = bytes.fromhex("020000000002")
+SESSION_ID = bytes.fromhex("deadbeef")
+
+
+class V8Packets(unittest.TestCase):
+    """The older session version 0x84 (United Kingdom): 0x20-byte header with the 16-byte tag
+    inside it, an 8-byte counter, and a nonce from the session id + a station MAC. Made-up values."""
+
+    def _room(self):
+        return wire.Room(Cipher16(), 0, session_id=SESSION_ID, peer_mac=MAC_A, own_mac=MAC_B)
+
+    def test_round_trip(self):
+        room = self._room()
+        pkt = wire.Packet(dst_var=0, src_var=0, packet_id=0x1122334455667788,
+                          messages=[wire.MessageV8(0x14000000, b"ready", dest=0, source=7),
+                                    wire.MessageV8(0x7C000003, b"\x01\x02\x03", dest=2, source=7)],
+                          conn_id=1, version=wire.VERSION_ENCRYPTED_V8)
+        raw = wire.encode_packet_v8(room, pkt, sender_mac=MAC_A)   # as if the peer sent it
+        self.assertEqual(raw[:6].hex(), "32ab98648401")
+        self.assertEqual(len(raw) % 16, 0)
+        out = wire.decode_packet(room, raw, bytes(4))              # decode uses room.peer_mac
+        self.assertEqual(out.version, wire.VERSION_ENCRYPTED_V8)
+        self.assertEqual(out.conn_id, 1)
+        self.assertEqual(out.packet_id, 0x1122334455667788)
+        self.assertEqual([m.data for m in out.messages], [b"ready", b"\x01\x02\x03"])
+        self.assertEqual([(m.protocol, m.dest, m.source) for m in out.messages], [(0x14000000, 0, 7), (0x7C000003, 2, 7)])
+
+    def test_message_framing(self):
+        # the first message carries every field; the body is padded to 4 bytes per message
+        body = wire.encode_messages_v8([wire.MessageV8(0x24000000, b"abcde", flags=9, dest=0, source=0x1122)])
+        self.assertEqual(body.hex(), "7f" + "09" + "0005" + "24000000" + "00" * 8 + "0000000000001122" + "6162636465" + "000000")
+        self.assertEqual(len(body) % 4, 0)
+        # a field that is left out is the one of the message before; 0xFF ends the list
+        second = bytes([wire.V8_SIZE]) + b"\x00\x02" + b"hi" + b"\x00" * 3      # only a new size
+        third = bytes([wire.V8_PROTOCOL | wire.V8_SIZE]) + b"\x00\x00" + b"\x08\x00\x00\x00" + b"\x00"
+        out = wire.decode_messages_v8(body + second + third + b"\xff" * 8)
+        self.assertEqual([(m.protocol, m.data, m.flags, m.source) for m in out],
+                         [(0x24000000, b"abcde", 9, 0x1122), (0x24000000, b"hi", 9, 0x1122), (0x08000000, b"", 9, 0x1122)])
+        with self.assertRaises(wire.WireError):
+            wire.decode_messages_v8(bytes([wire.V8_SIZE]) + b"\x05\x89")           # longer than a message may be
+        with self.assertRaises(wire.WireError):
+            wire.decode_messages_v8(b"\x7f\x01\x00\x09" + bytes(20) + b"short")
+        with self.assertRaises(wire.WireError):
+            wire.encode_messages_v8([wire.MessageV8(1, bytes(0x589))])
+
+    def test_header_shape(self):
+        # A host's packet before anyone has joined: link byte 0, packet number 0, then the counter.
+        room = self._room()
+        pkt = wire.Packet(dst_var=0, src_var=0, packet_id=0x1122334455667788,
+                          conn_id=0, version=wire.VERSION_ENCRYPTED_V8)
+        raw = wire.encode_packet_v8(room, pkt, sender_mac=MAC_A)
+        self.assertEqual(raw[:16].hex(), "32ab9864840000001122334455667788")
+        self.assertEqual(wire.HEADER_SIZE_V8, 0x20)
+
+    def test_nonce_recipe(self):
+        import zlib
+        c = struct.pack(">I", zlib.crc32(SESSION_ID + MAC_A) & 0xFFFFFFFF)
+        want = c[:3] + bytes([1]) + bytes.fromhex("1122334455667788")
+        got = wire.gcm_nonce_v8(SESSION_ID, MAC_A, 1, bytes.fromhex("1122334455667788"))
+        self.assertEqual(got, want)
+        self.assertEqual(len(got), 12)

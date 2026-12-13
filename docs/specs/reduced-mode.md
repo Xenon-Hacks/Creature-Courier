@@ -17,13 +17,14 @@ lists the missing items in plain words and links to My files.
 
 Requirement ids: `file:<kind>`, `component:<id>` (e.g. the checker),
 `radio` (a card passing the capability check), `build:<flag>` (build
-and platform flags).
+and platform flags), `player` (a linked save, or else the picked title's player profile).
 
 | Feature | Needs |
 |---|---|
 | UI, languages, music, help, Wi-Fi check, debug log, My files, `.pa9` records | nothing |
 | Event card browsing | nothing (download on request) |
-| Boxes, release/put back, legality report, Generator | save + checker |
+| Boxes, release/put back, legality report | save + checker |
+| Generator | save or player profile + checker |
 | Trade | keys + executable + save + checker + radio |
 | Send event card gifts | as Trade |
 | Game version check | executable |

@@ -139,6 +139,21 @@ class RecordTests(Tmp):
         with self.assertRaises(FileNotFoundError):
             st.get("../x.pa9")
 
+    def test_store_keeps_each_titles_file_kind(self):
+        st = records.RecordStore(self.tmp)
+        uk = st.import_bytes("0833-DDE5CABE.pk8", synthetic_record())["stored_as"]
+        self.assertTrue(uk.endswith(".pk8"))
+        paris = st.import_bytes("other.pa9", synthetic_record()[:-2] + b"\x01\x00")["stored_as"]
+        self.assertTrue(paris.endswith(".pa9"))
+        self.assertTrue(st.import_bytes("no kind", synthetic_record())["stored_as"].endswith(".pa9"))
+        (self.tmp / "old-misnamed.pa9").write_bytes(synthetic_record())     # imports from before still list
+        names = {r["name"] for r in st.list()}
+        self.assertIn(uk, names)
+        self.assertIn("old-misnamed.pa9", names)
+        self.assertEqual(st.get(uk), synthetic_record())
+        with self.assertRaises(FileNotFoundError):
+            st.get("x.txt")
+
 
 IW_SAMPLE = """Wiphy phy0
 \tmax # scan SSIDs: 4
@@ -240,6 +255,14 @@ class ServerTests(Tmp):
         # no CORS headers ever
         _, r, _ = self.req("GET", "/api/status")
         self.assertIsNone(r.getheader("Access-Control-Allow-Origin"))
+
+    def test_status_names_the_build_beside_the_version(self):
+        from creature_courier import BUILD, __version__
+        st, _, data = self.req("GET", "/api/status")
+        self.assertEqual(st, 200)
+        d = json.loads(data)
+        self.assertEqual(d["version"], __version__)
+        self.assertEqual(d["build"], BUILD)
 
     def test_hello_proves_the_token_without_showing_it(self):
         import hashlib, hmac

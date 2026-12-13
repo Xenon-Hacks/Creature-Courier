@@ -36,6 +36,21 @@ def card(owner_id32: int, name: str, handle: str = "") -> bytes:
     return out
 
 
+def parse_card(payload: bytes) -> tuple[int, str] | None:
+    """The console's own player card, as it arrives during the handshake: (32-bit player id,
+    player name), or None when the payload is something else. Same layout as card()."""
+    if len(payload) < 50 or not payload.startswith(_PREFIX):
+        return None
+    (id32,) = struct.unpack_from("<I", payload, 16)
+    raw = payload[24:50]
+    end = next((i for i in range(0, len(raw), 2) if raw[i:i + 2] == b"\x00\x00"), len(raw))
+    try:
+        name = raw[:end].decode("utf-16-le")
+    except UnicodeDecodeError:
+        return None
+    return id32, name
+
+
 def store_checksum(values: list[bytes]) -> int:
     """values: the stored values in key-hash order. acc = CRC32(LE32(FNV1a32(value) + acc))."""
     acc = 0

@@ -124,23 +124,36 @@ function oddsBlock(query) {
   api(`odds?${query}`).then((r) => {
     if (!r.ok) return;
     const o = r.data;
-    if (o.none) { if (o.none === "odds_origin") box.replaceChildren(el("p", { class: "muted small" }, t("odds.other_game"))); return; }
+    if (o.none) {
+      const why = { odds_origin: "odds.other_game", odds_unknown: "odds.unknown" }[o.none];
+      if (why) box.replaceChildren(el("p", { class: "muted small" }, t(why)));
+      return;
+    }
     const f = Object.fromEntries(o.factors.map((x) => [x.key, x]));
-    const tries = () => t(o.star_tries > 1 ? "odds.note.tries" : "odds.note.try", { n: o.star_tries }) + (o.star_item && o.star_tries > 1 ? ` ${t("gen.tries_star_item")}` : "");
-    const note = (x) => (x.detail === "fixed" ? t("odds.note.fixed") : x.detail === "same" ? t("odds.note.same") : "");
+    const tries = () => t(o.star_tries > 1 ? "odds.note.tries" : "odds.note.try", { n: o.star_tries }) + (o.star_item && o.star_tries > 1 ? ` ${t("gen.tries_star_item")}` : "")
+      + (o.aura_chance > 0 ? `; ${t("odds.note.aura", { pct: fmtPct(o.aura_chance), n: o.aura_tries })}` : "");
+    const notes = { fixed: "odds.note.fixed", same: "odds.note.same", parents: "odds.note.parents", even: "odds.note.even",
+      flat: "odds.note.flat", locked: "odds.note.locked", aura: "odds.note.aura_genes", changed: "odds.note.changed" };
+    const note = (x) => (notes[x.detail] ? t(notes[x.detail]) : "");
+    const starNote = (x) => (x.detail === "tries" ? tries() : note(x));
+    const assumes = (o.assumes || []).map((a) => {
+      const [key, n] = a.split(":");
+      return el("p", { class: "muted small" }, t(`odds.assume.${key}`, { n }));
+    });
     const row = (label, p, n, total) => el("tr", { class: total ? "total" : null }, el("td", {}, label), el("td", { class: "num" }, fmtPct(p)), el("td", { class: "num" }, fmtOneIn(p)), el("td", { class: "muted" }, n));
     const flawless = f.genes.detail.startsWith("flawless:") ? t("gen.note.flawless", { n: f.genes.detail.split(":")[1] }) : note(f.genes);
     box.replaceChildren(
       el("div", { class: "odds-head" }, el("span", {}, t("gen.chance")), el("strong", {}, fmtPct(o.at_least)), el("span", { class: "muted" }, fmtOneIn(o.at_least))),
       el("details", {}, el("summary", {}, t("odds.how")),
         el("table", { class: "stats odds-table" }, el("tbody", {},
-          row(t(o.star ? "odds.row.star" : "odds.row.star_any"), f.star.at_least, f.star.detail === "fixed" ? t("odds.note.fixed") : tries()),
+          row(t(o.star ? "odds.row.star" : "odds.row.star_any"), f.star.at_least, starNote(f.star)),
           row(t("odds.row.genes"), f.genes.at_least, flawless),
           row(t("details.plusminus"), f.plusminus.p, note(f.plusminus)),
           row(t("details.ability"), f.ability.p, note(f.ability)),
           row(t("gen.gender"), f.gender.p, note(f.gender)),
           row(t("odds.row.genes_exact"), f.genes.p, t("odds.note.exact_only")),
           row(t("odds.row.total"), o.exact, t("odds.note.total"), true))),
+        ...assumes,
         el("p", { class: "muted small" }, t("gen.chance.note"))));
   }).catch(() => {});
   return box;
@@ -153,13 +166,14 @@ async function generatorGuard() {
   const p = await api("generator/pending");
   const e = p.ok ? p.data.pending : null;
   if (!e) return true;
-  const fs = await api(`generator/free_slot?save=${e.save}`);
+  const fs = await api(e.save === null ? "generator/free_slot" : `generator/free_slot?save=${e.save}`);
   if (fs.ok && fs.data.trade_busy) { await tell(`${t("gen.guard.wait")}\n\n${t("gen.guard.trading")}`); return false; }
   const free = fs.ok ? fs.data.free : null;
   const name = nm(e.details);
-  const body = [el("strong", {}, t("gen.guard.title", { name })), "\n\n", t("gen.guard.body", { name }), "\n",
-    el("strong", {}, free ? t("gen.guard.slot", { box: free.box + 1, slot: free.slot + 1 }) : t("gen.guard.full")), "\n",
-    el("span", { class: "muted" }, t("gen.guard.backup"))];
+  const body = [el("strong", {}, t("gen.guard.title", { name })), "\n\n", t(e.profile ? "gen.guard.body_trade" : "gen.guard.body", { name }), "\n",
+    ...(e.profile ? [el("strong", {}, t("gen.profile_trade_only"))]
+      : [el("strong", {}, free ? t("gen.guard.slot", { box: free.box + 1, slot: free.slot + 1 }) : t("gen.guard.full")), "\n",
+        el("span", { class: "muted" }, t("gen.guard.backup"))])];
   const buttons = [{ label: t("gen.guard.stay"), value: "stay" }, { label: t("gen.discard"), value: "discard" }];
   if (free) buttons.push({ label: t("records.add"), value: "add", primary: true });
   const choice = await choose(body, buttons, "stay");
@@ -380,7 +394,7 @@ function detailsNodes(d, sub) {
       tile(t("gen.level"), d.level),
       tile(t("details.plusminus"), d.plusminus_name ?? d.plusminus),
       tile(t("gen.gender"), genderText(d.gender)),
-      tile(t("details.owner_name"), d.owner_name),
+      tile(t("details.owner_name"), ownerText(d)),
       tile(t("details.owner_id"), d.owner_sid !== undefined ? `${d.owner_id}/${d.owner_sid}` : d.owner_id),
       d.ability_name !== undefined ? tile(t("details.ability"), (d.ability_name), d.hidden_ability ? t("details.hidden") : null) : null,
       d.ball_name !== undefined ? tile(t("details.ball"), (d.ball_name) || "—") : null,
@@ -413,10 +427,17 @@ function legalityBar(run) {
 function tradeButton(label, source) {
   const f = feature("trade");
   const busy = !!state.tradeSnap?.busy;
-  const ok = f?.available && source && state.save !== null && state.save !== undefined;
+  // With no save linked, the player profile stands in for the player (My files).
+  const hasSave = state.save !== null && state.save !== undefined;
+  // Trading works with Paris and United Kingdom. Other titles: button greyed out.
+  const row = state.saves?.find((x) => x.index === state.save);
+  const titleOk = !hasSave || !row?.title || row.title === "paris" || row.title === "united-kingdom";
+  // Each of these titles has its own player profile to stand in for a save; any other title trades from a linked save.
+  const needsSave = !hasSave && !PROFILE_TITLES.includes(activeTitle());
+  const ok = f?.available && source && titleOk && !needsSave && (hasSave || (!!state.profile && !source.box && source.slot === undefined));
   return el("button", {
     class: "big primary trade-btn", disabled: !ok || busy,
-    title: !f?.available ? t("trade.unavailable") : busy ? t("trade.running") : null,
+    title: !f?.available ? t("trade.unavailable") : !titleOk ? t("trade.not_for_title") : needsSave ? t("trade.needs_save") : busy ? t("trade.running") : null,
     onclick: () => startTrade(source),
   }, label);
 }
@@ -424,11 +445,12 @@ function tradeButton(label, source) {
 // Design notes 4: the check runs again on the server; a refusal means no trade, warnings need a yes.
 async function startTrade(source, accept = false) {
   // The offer is checked first, so a refusal is said before the radio asks for admin rights.
-  let r = await api("trade/check", { save: state.save, source, accept_warnings: accept });
+  const save = state.save ?? null;      // null: no save linked, the player profile is used
+  let r = await api("trade/check", { save, source, accept_warnings: accept });
   // Windows: the radio helper must run before the trade (docs/windows/shell.md 5); elsewhere a no-op.
   if (r.ok) {
     if (!(await ensureRadioHelper())) return;
-    r = await api("trade/start", { save: state.save, source, accept_warnings: accept });
+    r = await api("trade/start", { save, source, accept_warnings: accept });
   }
   if (!r.ok && r.data.error === "trade.offer_warnings") {
     const lines = (r.data.legality?.lines || []).filter((x) => x.severity !== "valid").map((x) => `• ${(x.message)}`);
@@ -509,7 +531,9 @@ const TRADE_STEPS = ["searching", "found", "joined", "partner", "box_open", "pic
 function tradePanel() {
   const panel = el("section", { class: "card trade-progress" },
     el("h3", {}, t("trade.progress")),
-    el("div", { class: "bar" }, t("trade.howto_a"), el("strong", { class: "code" }, "1234 5678"), t("trade.howto_b")),
+    // United Kingdom trades without a code: one console nearby, nothing to tell apart.
+    activeTitle() === "united-kingdom" ? el("div", { class: "bar" }, t("trade.howto_open"))
+      : el("div", { class: "bar" }, t("trade.howto_a"), el("strong", { class: "code" }, "1234 5678"), t("trade.howto_b")),
     el("div", { class: "trade-grid" },
       el("ol", { class: "steps" }, TRADE_STEPS.map((s) => el("li", {}, el("span", { class: "dot" }), t(`trade.step.${s}`)))),
       el("pre", { class: "trade-log" }, t("trade.log_empty"))),
@@ -542,6 +566,7 @@ const hhmmss = (ts) => new Date(ts * 1000).toTimeString().slice(0, 8);
 function tradeLineText(id, values) {
   const v = { ...(values || {}) };
   if (v.reason !== undefined) v.reason = (String(v.reason));
+  if (v.title !== undefined) v.title = t(`title.${v.title}`);
   return t(`trade.log.${id}`, v).replace(/ ?\(\{[a-z_]+\}\)/g, "").replace(/\{[a-z_]+\}/g, "?");
 }
 const tradeLine = (l) => `${hhmmss(l.t)}  ${tradeLineText(l.id, l.values)}`;
@@ -554,6 +579,8 @@ function renderTrade(snap) {
   document.querySelector("section.right")?.classList.toggle("trading", !!(snap.busy || snap.result));
   for (const b of document.querySelectorAll(".trade-btn")) b.disabled = !!snap.busy || b.disabled;
   if (wasBusy && !snap.busy) for (const b of document.querySelectorAll(".trade-btn")) b.disabled = !feature("trade")?.available;
+  // A finished trade changed the boxes: show them as they are now (the result box stays).
+  if (wasBusy && !snap.busy && snap.result?.ok && ["boxes", "trade"].includes(state.page)) setTimeout(() => show(state.page), 0);
   if (!panel) return;
   const failed = snap.failed_step;
   panel.querySelectorAll(".steps li").forEach((li, i) => {
@@ -570,6 +597,16 @@ function renderTrade(snap) {
   const got = r.received;
   const d = got?.details;
   res.hidden = false;
+  if (r.captured) {          // a capture trade: nothing changed hands
+    const p = r.captured.profile;
+    res.replaceChildren(...[
+      el("strong", {}, t(r.captured.ok ? "profile.capture.done" : "profile.capture.failed")),
+      p ? el("p", {}, profileLine(p)) : el("p", {}, t(r.captured.why || "profile.why_unknown")),
+      el("p", { class: "muted" }, t("profile.capture.nothing_traded")),
+    ]);
+    if (r.captured.ok && !state.profileShown) { state.profileShown = true; reloadPlayer().then(() => { if (state.page === "my_files") show("my_files"); }); }
+    return;
+  }
   res.replaceChildren(...[
     el("strong", {}, r.ok ? t("trade.result.done") : t("trade.result.none")),
     r.ok ? null : el("p", {}, tradeLineText(r.line, r.values)),
@@ -580,7 +617,7 @@ function renderTrade(snap) {
   ].filter(Boolean));
   // Design notes 9.3: a refusal the user must know about also opens a dialog, once.
   const once = `${snap.lines?.[0]?.t}-${r.line}`;
-  if (!r.ok && ["L_console_newer", "L_console_older", "L_login_refused", "L_room_keys_wrong"].includes(r.line) && state.tradeShown !== once) {
+  if (!r.ok && ["L_console_newer", "L_console_older", "L_console_other_title", "L_login_refused", "L_room_keys_wrong"].includes(r.line) && state.tradeShown !== once) {
     state.tradeShown = once;
     setTimeout(() => tell(tradeLineText(r.line, r.values)), 0);
   }
@@ -597,12 +634,42 @@ function swatch(species) {
   return el("span", { class: `swatch c-${COLOR_NAMES[c]}`, title: t(`color.${COLOR_NAMES[c]}`) });
 }
 
-// "Player (012345) · label" names a save.
+// "Player (012345) · label" names a save; a save of a title other than Paris also says which one.
 function saveName(s) {
-  return s.owner_name ? `${s.owner_name} (${String(s.owner_id ?? "").padStart(6, "0")}) · ${s.label}` : s.label;
+  const name = s.owner_name ? `${s.owner_name} (${String(s.owner_id ?? "").padStart(6, "0")}) · ${s.label}` : s.label;
+  return saveTitle(s) !== activeTitle() ? `${name} · ${titleLabel(saveTitle(s))}` : name;
+}
+
+// The title picked at the top left decides the game file and which saves the pages use.
+function activeTitle() { return state.status?.title || "paris"; }
+const PROFILE_TITLES = ["paris", "united-kingdom"];     // titles with a player profile of their own
+function saveTitle(s) { return s?.title || "paris"; }
+function titleLabel(id) {
+  const row = state.status?.titles?.find((x) => x.id === id);
+  return row ? `${t(`title.${id}`)} (${row.year})` : t(`title.${id}`);
+}
+function titleSaves() { return (state.saves || []).filter((s) => saveTitle(s) === activeTitle()); }
+function chosenSave() { return state.saves?.find((s) => s.index === state.save) ?? null; }
+
+// A creature's original owner as shown: the game's own owner (an in-game trade or gift) is named
+// by its kind, never by the name the game gave it.
+function ownerText(d) {
+  return d.owner_fixed ? t(`gen.kind.${d.owner_fixed}`) : d.owner_name;
+}
+
+// What the chosen save's title can do (older checkers say nothing: everything, as before).
+function saveCan(what) {
+  const row = state.saves?.find((s) => s.index === state.save);
+  return row?.can?.[what] !== false;
 }
 
 function renderTop(current) {
+  const titles = state.status?.titles || [];
+  document.getElementById("titlepick").replaceChildren(titles.length < 2 ? "" : el("select", { "aria-label": t("top.title"),
+    onchange: async (e) => {
+      if (!(await generatorGuard())) { e.target.value = activeTitle(); return; }
+      await switchTitle(e.target.value, current);
+    } }, titles.map((x) => el("option", { value: x.id, selected: x.id === activeTitle() }, titleLabel(x.id)))));
   const tabs = document.getElementById("tabs");
   tabs.replaceChildren(...TABS.map((p) => el("a", { href: `#${p.id}`, class: `tab${p.id === current ? " on" : ""}`,
     "aria-current": p.id === current ? "page" : null }, t(`nav.${p.id}`))));
@@ -615,7 +682,7 @@ function renderTop(current) {
     for (const k of ["boxes", "gen", "trade"]) if (state[k]) state[k].save = state.save;
     show(current);
   } },
-  state.saves.length ? state.saves.map((s) => el("option", { value: s.index, selected: s.index === state.save }, saveName(s)))
+  titleSaves().length ? titleSaves().map((s) => el("option", { value: s.index, selected: s.index === state.save }, saveName(s)))
     : el("option", { value: "", selected: true }, t("top.no_save")),
   el("option", { value: "add" }, t("top.add_save")));
   const langSel = el("select", { "aria-label": t("settings.language"), onchange: async (e) => {
@@ -642,6 +709,41 @@ function renderTop(current) {
       ? [el("button", { class: "btn", onclick: () => power("restart") }, `↻ ${t("power.restart")}`),
          el("button", { class: "btn", onclick: () => power("off") }, `⏻ ${t("power.off")}`)]
       : [el("button", { class: "btn", title: t("power.hint"), onclick: closeApp }, `⏻ ${t("top.close")}`)]));
+}
+
+// A new title: its own game file counts from now on (the server answers features by title),
+// and the first save of that title is chosen when the current one belongs to the other title.
+async function switchTitle(id, current) {
+  const r = await api("settings", { title: id });
+  if (!r.ok) {               // a trade is running: the title stays as it is
+    toast(t(r.data?.error || "title.trade_running"));
+    renderTop(current);
+    return;
+  }
+  state.status = (await api("status")).data;
+  // Each title keeps its own player profile: the one the trade button looks at is this title's now.
+  state.profile = (await api("profile").catch(() => null))?.data?.profile ?? null;
+  if (!chosenSave() || saveTitle(chosenSave()) !== id) {
+    // the other title's save is never kept: the first save of this title, or none
+    state.save = state.saves?.find((s) => saveTitle(s) === id)?.index ?? null;
+    for (const k of ["boxes", "gen", "trade"]) if (state[k]) state[k].save = state.save;
+  }
+  rememberUi(current);
+  show(current);
+}
+
+// The chosen save belongs to the other title: say so instead of showing the page.
+function titleMismatch() {
+  const s = chosenSave();
+  if (!s || saveTitle(s) === activeTitle()) return null;
+  const other = saveTitle(s), here = activeTitle();
+  const matching = (state.saves || []).filter((x) => saveTitle(x) === here);
+  return el("div", { class: "card mismatch" },
+    el("h2", {}, t("title.mismatch", { title: titleLabel(other) })),
+    el("p", {}, t("title.mismatch_body", { title: titleLabel(here) })),
+    el("div", { class: "row" },
+      matching.length ? null : el("button", { class: "primary", onclick: () => (location.hash = "#my_files") }, t("top.add_save")),
+      el("button", { onclick: () => switchTitle(other, state.page) }, t("title.switch_to", { title: titleLabel(other) }))));
 }
 
 // Where the app is the whole screen there is nothing to close: it turns the computer off.
@@ -703,7 +805,9 @@ function lockedPanel(f) {
 async function savesOrNull() {
   const r = await api("boxes/saves").catch(() => null);
   state.saves = r?.ok ? r.data.saves || [] : [];
-  if (!state.saves.some((s) => s.index === state.save)) state.save = state.saves[0]?.index ?? null;
+  // Only a save of the title picked at the top left can be the chosen one.
+  const mine = titleSaves();
+  if (!mine.some((s) => s.index === state.save)) state.save = mine[0]?.index ?? null;
   return state.saves;
 }
 
@@ -741,7 +845,7 @@ const views = {
       x.c.gene_total !== undefined && x.c.gene_total !== null ? t("trade.genes", { n: x.c.gene_total }) : null, x.c.owner_name ? t("trade.owner_name", { owner_name: x.c.owner_name }) : null,
       x.kind === "rec" ? t("trade.received") : t("trade.your_save"), x.kind === "rec" && !x.r.checksum_ok ? t(x.r.note) : null]
       .filter(Boolean).join(" · ")))));
-    const input = el("input", { type: "file", accept: ".pa9", hidden: true, onchange: async () => {
+    const input = el("input", { type: "file", accept: ".pa9,.pk8", hidden: true, onchange: async () => {
       const f = input.files[0]; if (!f) return;
       const buf = new Uint8Array(await f.arrayBuffer());
       let bin = ""; for (const b of buf) bin += String.fromCharCode(b);
@@ -1150,21 +1254,49 @@ const views = {
 
   // ---- Generator
   async generator(pane) {
-    if (state.save === null) { pane.replaceChildren(el("p", {}, t("boxes.no_save"))); return [el("p", { class: "muted" }, t("boxes.no_save"))]; }
+    if (state.save !== null && state.save !== undefined && !saveCan("generator")) { pane.replaceChildren(el("p", {}, t("title.not_yet"))); return [el("p", { class: "muted" }, t("title.not_yet"))]; }
     const g = state.gen = Object.assign({ filter: "", fixedOnly: false, addon: false, species: null, form: 0, enc: null,
-      genes: ["", "", "", "", "", ""], efforts: [0, 0, 0, 0, 0, 0], plusminus: "", ability: "", gender: "", star: "", ball: "", level: "" }, state.gen);
+      genes: ["", "", "", "", "", ""], efforts: [0, 0, 0, 0, 0, 0], plusminus: "", ability: "", gender: "", star: "", ball: "", level: "", levelNow: "", moves: ["", "", "", ""] }, state.gen);
     const save = state.save;
-    // Until the user touches the switch, it follows the save: written with the add-on or not.
-    if (!g.addonSet) { const inf = await api(`boxes/info?save=${save}`); if (inf.ok) g.addon = inf.data.addon === true; }
-    const saveRow = state.saves.find((s) => s.index === save);
-    const saveLabel = saveRow ? saveName(saveRow) : "";
+    // No save linked: the Generator works from the player profile (made from a trade, or typed in).
+    const saveQ = save === null ? "" : `save=${save}&`;
+    let saveLabel = "";
+    if (save === null && !PROFILE_TITLES.includes(activeTitle())) {
+      // No player profile for this title: its creatures need a linked save.
+      pane.replaceChildren(el("p", {}, t("save.needs_save")));
+      return [el("p", { class: "muted" }, t("save.needs_save"))];
+    }
+    if (save === null) {
+      const pr = await api("profile");
+      const prof = pr.ok ? pr.data.profile ?? null : null;
+      if (!prof) {
+        pane.replaceChildren(el("p", {}, t("gen.no_player")));
+        return [el("p", { class: "muted" }, t("gen.no_player"))];
+      }
+      // Until the user touches the switch, it follows the profile's add-on answer.
+      if (!g.addonSet) g.addon = prof.addon === true;
+      saveLabel = t("gen.profile_label", { name: prof.owner_name });
+    } else {
+      // Until the user touches the switch, it follows the save: written with the add-on or not.
+      if (!g.addonSet) { const inf = await api(`boxes/info?save=${save}`); if (inf.ok) g.addon = inf.data.addon === true; }
+      const saveRow = state.saves.find((s) => s.index === save);
+      saveLabel = saveRow ? saveName(saveRow) : "";
+    }
     const pendingRes = await api("generator/pending");
     const pending = pendingRes.ok ? pendingRes.data.pending : null;
     state.genPending = !!pending;
     pane.replaceChildren(el("p", { class: "muted" }, t("gen.reading")));
-    const list = await api(`generator/species?save=${save}`);
+    const list = await api(`generator/species?${saveQ}`);
     if (!list.ok) { pane.replaceChildren(el("p", {}, t(list.data.error || "error.internal"))); return []; }
     const plusminus = list.data.plusminus;
+    // The choices are kept between visits, but a species of another title (or one this save can't
+    // have) is not in this list: start over instead of drawing nothing.
+    if (g.title !== activeTitle() || (g.species && !list.data.species.some((x) => x.species === g.species))) {
+      if (g.title !== activeTitle()) g.filter = "";
+      Object.assign(g, { species: null, form: 0, enc: null, genes: ["", "", "", "", "", ""], efforts: [0, 0, 0, 0, 0, 0],
+        plusminus: "", ability: "", gender: "", star: "", ball: "", level: "", levelNow: "", moves: ["", "", "", ""] });
+      g.title = activeTitle();
+    }
 
     const count = (sp, k) => sp.forms.reduce((n, f) => n + f[k], 0);
     const qn = g.filter.trim().replace(/^#?0*/, "");
@@ -1197,7 +1329,7 @@ const views = {
     }
 
     const sp = list.data.species.find((x) => x.species === g.species);
-    const encRes = (await api(`generator/encounters?save=${save}&species=${g.species}&form=${g.form}`)).data;
+    const encRes = (await api(`generator/encounters?${saveQ}species=${g.species}&form=${g.form}`)).data;
     const encs = encRes.encounters || [];
     const base = encRes.base || null;
     const isFixed = (e) => ["fixed", "gift", "trade"].includes(e.kind);
@@ -1205,14 +1337,43 @@ const views = {
       : (g.addon && e.addon) || (g.fixedOnly && isFixed(e)));
     if (!visible.some((e) => e.index === g.enc)) g.enc = visible[0]?.index ?? null;
     const enc = encs.find((e) => e.index === g.enc);
-    const balls = enc ? (await api(`generator/balls?save=${save}&species=${g.species}&form=${g.form}&encounter=${enc.index}`)).data.balls || [] : [];
+    const balls = enc ? (await api(`generator/balls?${saveQ}species=${g.species}&form=${g.form}&encounter=${enc.index}`)).data.balls || [] : [];
     const encLabel = (e) => `${t(`gen.kind.${e.kind}`)}${e.addon ? ` · ${t("gen.addon_short")}` : ""}: ${(e.location_name)} · ${t("boxes.lv")} ${e.level_min === e.level_max ? e.level_min : `${e.level_min}–${e.level_max}`}`;
     const starLocked = enc && ["Never", "Always", "AlwaysStar", "AlwaysSquare", "FixedValue"].includes(enc.star);
     const genderless = enc && (enc.gender_ratio === 255 || enc.gender_ratio === 0 || enc.gender_ratio === 254 || enc.fixed_gender !== null);
-    const levels = enc ? Array.from({ length: enc.level_max - enc.level_min + 1 }, (_, i) => enc.level_min + i) : [];
+    // Some encounters come at the game's own level (level_choice false): only that one is offered.
+    const top = enc && enc.level_choice === false ? enc.level_min : enc?.level_max;
+    const levels = enc ? Array.from({ length: top - enc.level_min + 1 }, (_, i) => enc.level_min + i) : [];
     // The level starts at the spawn's highest.
     if (enc && !levels.includes(Number(g.level))) g.level = String(levels[levels.length - 1]);
+    // The abilities this spawn can have: only those are offered.
+    const abilityChoices = { Any12H: ["1", "2", "h"], Any12: ["1", "2"], OnlyFirst: ["1"], OnlySecond: ["2"], OnlyHidden: ["h"] }[enc?.ability] || ["1", "2", "h"];
+    // A choice the spawn can never have is cleared (it may be left over from another species).
+    if (enc) {
+      if (starLocked) g.star = "";
+      if (g.ability && !abilityChoices.includes(g.ability)) g.ability = "";
+      if (genderless) g.gender = "";
+      if (enc.fixed_plusminus !== null && enc.fixed_plusminus !== undefined) g.plusminus = "";
+    }
     const lvl = Number(g.level || enc?.level_min || 1);
+    // The level now: raised after it was met (never below the met level).
+    if (g.levelNow !== "" && (!enc || Number(g.levelNow) <= lvl || Number(g.levelNow) > 100)) g.levelNow = "";
+    const lvlNow = Number(g.levelNow || lvl);
+    // Moves for the selected title, from the checker: the default set at these levels and every
+    // move this creature could know instead (with the title's own taught numbers).
+    const mv = enc ? (await api(`generator/moves?${saveQ}species=${g.species}&form=${g.form}&encounter=${enc.index}&level=${lvl}${g.levelNow ? `&level_now=${lvlNow}` : ""}`)).data : null;
+    const offered = mv?.moves || [];
+    const dflt = (mv?.default || [0, 0, 0, 0]).concat([0, 0, 0, 0]).slice(0, 4);
+    if (!Array.isArray(g.moves) || g.moves.length !== 4) g.moves = ["", "", "", ""];
+    g.moves = g.moves.map((m) => (m !== "" && offered.some((o) => o.move === Number(m)) ? m : ""));
+    const moveLabel = (m) => {
+      if (!m) return "–";
+      const o = offered.find((x) => x.move === Number(m));
+      const base = t("mask.move", { n: m });
+      if (o?.taught) return `${t("gen.taught_n", { n: o.taught })} · ${base}`;
+      if (o?.record) return `${t("gen.record_n", { n: o.record })} · ${base}`;
+      return base;
+    };
     const star_item = encRes.star_item === true;
     const tries = enc ? (star_item ? enc.star_rolls_item : enc.star_rolls) : 1;
     const triesText = enc && ["wild", "giant"].includes(enc.kind) && !starLocked
@@ -1228,8 +1389,8 @@ const views = {
       const effort = Number(g.efforts[i]) || 0;
       const fixed = enc?.fixed_genes ? enc.fixed_genes[i] : g.genes[i] === "" ? null : Number(g.genes[i]);
       const calc = (gene) => {
-        const core = Math.floor(((2 * base[k] + gene + Math.floor(effort / 4)) * lvl) / 100);
-        if (k === "hp") return core + lvl + 10;
+        const core = Math.floor(((2 * base[k] + gene + Math.floor(effort / 4)) * lvlNow) / 100);
+        if (k === "hp") return core + lvlNow + 10;
         let v = core + 5;
         if (g.plusminus !== "") { const n = Number(g.plusminus); const up = Math.floor(n / 5), down = n % 5;
           const idx = { atk: 0, def: 1, spe: 2, spa: 3, spd: 4 }[k];   // plusminus order, not the table's
@@ -1279,6 +1440,8 @@ const views = {
       if (g.star !== "") body.star = g.star === "yes";
       if (g.ball) body.ball = Number(g.ball);
       if (g.level) body.level = Number(g.level);
+      if (g.levelNow) body.level_now = Number(g.levelNow);
+      if (g.moves.some((m) => m !== "")) body.moves = g.moves.map((m, i) => (m !== "" ? Number(m) : dflt[i]));
       go.disabled = true; go.replaceChildren(el("span", { class: "spin" }), t("gen.working"));
       state.genBusy = true; stopLooking = false;
       let r;
@@ -1287,8 +1450,11 @@ const views = {
         // "does not exist": keep looking by itself, and let a click end it.
         for (let round = 1; ; round++) {
           r = await api("generator/generate", body);
-          if (r.ok || r.data.error !== "checker.cannot_match" || stopLooking || round >= 8) break;
-          go.disabled = false; go.replaceChildren(el("span", { class: "spin" }), t("gen.still_looking"));
+          // "needs more time" is the checker saying the combination exists: look until it is
+          // found or a click ends it. "Not found in time" (existence unknown) stops after 8 rounds.
+          const exists = !r.ok && r.data.error === "checker.needs_more_time";
+          if (r.ok || stopLooking || !(exists || (r.data.error === "checker.cannot_match" && round < 8))) break;
+          go.disabled = false; go.replaceChildren(el("span", { class: "spin" }), t(exists ? "gen.still_searching_exists" : "gen.still_looking"));
         }
       } finally { state.genBusy = false; }
       if (!r.ok) { toast(t(r.data.error || "error.internal")); go.replaceChildren(t("gen.generate")); updRule(); return; }
@@ -1309,18 +1475,24 @@ const views = {
           visible.map((e) => el("option", { value: e.index, selected: e.index === g.enc }, encLabel(e)))), null, true),
         sp.forms.length > 1 ? field(t("gen.form"), el("select", { onchange: (e) => { g.form = Number(e.target.value); g.enc = null; show("generator"); } },
           sp.forms.map((f) => el("option", { value: f.form, selected: f.form === g.form }, t("gen.form_n", { n: f.form }))))) : null,
-        field(t("gen.level"), sel("level", levels.map((l) => [l, l]), !enc || levels.length < 2)),
+        field(t("gen.met_level"), sel("level", levels.map((l) => [l, l]), !enc || levels.length < 2)),
+        field(t("gen.level_now"), el("input", { type: "number", min: lvl, max: 100, placeholder: String(lvl), value: g.levelNow, disabled: !enc,
+          onchange: (e) => { const v = Math.round(Number(e.target.value)); g.levelNow = e.target.value === "" || !(v > lvl) ? "" : String(Math.min(100, v)); show("generator"); } }), t("gen.level_now_hint")),
         field(t("gen.star"), sel("star", [["", t("gen.any")], ["yes", t("gen.yes")], ["no", t("gen.no")]], starLocked), starLocked ? t("gen.star_fixed") : null),
         field(t("details.plusminus"), sel("plusminus", [["", t("gen.any")], ...plusminus.map((n, i) => [i, n])], enc?.fixed_plusminus !== null && enc?.fixed_plusminus !== undefined)),
-        field(t("details.ability"), sel("ability", [["", t("gen.any")], ["1", t("gen.ability.1")], ["2", t("gen.ability.2")],
-          ...(enc?.ability === "Any12H" || enc?.ability === "OnlyHidden" ? [["h", t("gen.ability.h")]] : [])], !enc), null, true),
+        field(t("details.ability"), sel("ability", [["", t("gen.any")], ...abilityChoices.map((a) => [a, t(`gen.ability.${a}`)])], !enc), null, true),
         field(t("gen.gender"), sel("gender", [["", t("gen.any")], ["m", "♂"], ["f", "♀"]], genderless)),
-        field(t("gen.ball"), sel("ball", [["", t("gen.default")], ...balls.map((b) => [b.ball, (b.name)])], !balls.length))),
+        field(t("gen.ball"), sel("ball", [["", t("gen.default")], ...balls.map((b) => [b.ball, (b.name)])], !balls.length)),
+        field(t("gen.moves"), el("div", { class: "move-picks" }, [0, 1, 2, 3].map((i) => el("select", { disabled: !enc,
+          onchange: (e) => { g.moves[i] = e.target.value; show("generator"); } },
+          [["", `${t("gen.default")}: ${moveLabel(dflt[i])}`], ...offered.map((o) => [String(o.move), moveLabel(o.move)])]
+            .map(([v, label]) => el("option", { value: v, selected: String(g.moves[i]) === v }, label))))),
+          t("gen.moves_hint", { n: lvlNow }), true)),
       el("div", { class: "detail-viz gen-viz" },
         speciesNoTile({ species: sp.species, form: g.form }),
         el("div", {},
           el("table", { class: "stats gen-stats" },
-            el("thead", {}, el("tr", {}, ["details.stat", "gen.base", "details.gene", "details.effort"].map((k) => el("th", {}, t(k))), el("th", {}, t("gen.stat_at", { n: lvl })))),
+            el("thead", {}, el("tr", {}, ["details.stat", "gen.base", "details.gene", "details.effort"].map((k) => el("th", {}, t(k))), el("th", {}, t("gen.stat_at", { n: lvlNow })))),
             el("tbody", {}, rows)),
           el("div", { class: "row tight" }, effortLeft, el("button", { class: "link", onclick: () => { g.efforts = [0, 0, 0, 0, 0, 0]; show("generator"); } }, t("gen.clear_efforts")), effortMsg),
           el("div", { class: "row tight" },
@@ -1364,7 +1536,9 @@ const views = {
       k.giant ? el("span", { class: "pill" }, "▲") : null);
     const groups = new Map();
     for (const c of data.stored) {
-      const id = c.card?.card_id ?? c.blob;
+      // Each title shows only its own cards; one the checker could not read is shown everywhere.
+      if (c.card?.for_title && c.card.for_title !== activeTitle()) continue;
+      const id = c.card ? `${c.card.for_title || ""}:${c.card.card_id}` : c.blob;
       if (!groups.has(id)) groups.set(id, []);
       groups.get(id).push(c);
     }
@@ -1404,6 +1578,9 @@ const views = {
           statTable({ genes, efforts, gene_total: STATS.some((st) => genes[st] === null) ? "?" : undefined })) : null,
         usable && k.flawless ? el("p", { class: "muted" }, t("cards.flawless_note", { n: k.flawless })) : null,
         usable ? el("p", { class: "muted small" }, t("cards.gift_note")) : null,
+        // An event with a known end that closed before this save began: still sent, but say why it can stand out.
+        usable && k.window_end && chosenSave()?.started && k.window_end < chosenSave().started
+          ? el("div", { class: "bar warn" }, t("cards.ended_before_save", { start: k.window_start, end: k.window_end, save: chosenSave().started })) : null,
         tradeButton(t("cards.send"), usable && feature("wonder_cards_send")?.available ? { card: c.blob } : null));
     };
     const list = el("div", { class: "list" }, [...groups.values()].map((variants) => {
@@ -1543,14 +1720,74 @@ function genResult(e) {
     toast(t("records.added", { name: nm(d), box: r.data.box + 1, slot: r.data.slot + 1, backup: r.data.backup }));
     show("generator");
   };
-  return [...detailsNodes(d, t("gen.made_for", { owner_name: d.owner_name, owner_id: d.owner_id })),
+  return [...detailsNodes(d, d.owner_fixed ? t("gen.made_fixed", { kind: ownerText(d) }) : t("gen.made_for", { owner_name: d.owner_name, owner_id: d.owner_id })),
     legalityBar(async () => e.legality),
-    oddsBlock(`save=${e.save}&generated=1`),
+    oddsBlock(e.save === null ? "generated=1" : `save=${e.save}&generated=1`),
+    // Made from the player profile: there is no save to add it to, only a trade sends it.
+    e.profile ? el("p", { class: "muted" }, t("gen.profile_trade_only")) : null,
     el("div", { class: "row" },
-      e.legality.result === "refuse" ? null : el("button", { class: "primary", onclick: () => add() }, t("records.add")),
+      e.legality.result === "refuse" || e.profile ? null : el("button", { class: "primary", onclick: () => add() }, t("records.add")),
       el("button", { onclick: async () => { await api("generator/discard", {}); show("generator"); } }, t("gen.discard"))),
     tradeButton(t("trade.this"), e.save === state.save ? { generated: true } : null),
     el("p", { class: "muted small" }, t("gen.kept"))];
+}
+
+// Player profile: the player details the Generator and a trade use when no save is linked. Taken
+// from a creature the user caught and offers in a capture trade (checked against the console's own
+// player card, then canceled: nothing changes hands). It is not a save and the app never makes one.
+const LANGUAGE_NAMES = { 1: "日本語", 2: "English", 3: "Français", 4: "Italiano", 5: "Deutsch", 7: "Español", 8: "한국어", 9: "简体中文", 10: "繁體中文", 11: "Español (LatAm)" };
+function profileLine(p) {
+  return t("profile.line", { name: p.owner_name, id: String(p.id32 % 1000000).padStart(6, "0"),
+    gender: t(p.gender === 1 ? "profile.gender.f" : "profile.gender.m"), language: LANGUAGE_NAMES[p.language] ?? `#${p.language}` });
+}
+
+// The player profile decides whether the Generator (and a trade without a save) can be used: after it
+// changes, the feature list is read again so the tabs unlock or lock at once.
+async function reloadPlayer() {
+  state.profile = (await api("profile").catch(() => null))?.data?.profile ?? null;
+  const st = await api("status").catch(() => null);
+  if (st?.ok) state.status = st.data;
+}
+
+async function profileCard() {
+  const r = await api("profile").catch(() => null);
+  if (!r?.ok) return null;
+  const p = state.profile = r.data.profile;
+  const f = feature("trade");
+  const busy = !!state.tradeSnap?.busy;
+  // Each title keeps its own profile: this card shows (and a capture makes) the picked title's.
+  const title = r.data.title || activeTitle();
+  const capture = el("button", { class: "primary trade-btn", disabled: !f?.available || busy,
+    title: !f?.available ? t("trade.unavailable") : null,
+    onclick: () => { state.profileShown = false; startTrade({ capture: true }); } },
+  t(p ? "profile.capture.again" : "profile.capture.start"));
+  const toggle = (key) => {
+    const box = el("input", { type: "checkbox" });
+    box.checked = !!p?.[key];
+    box.addEventListener("change", async () => {
+      const x = await api("profile/set", { [key]: box.checked });
+      if (!x.ok) { toast(t(x.data.error || "error.internal")); box.checked = !box.checked; }
+    });
+    return el("label", { class: "row" }, box, t(`profile.${key}`));
+  };
+  return el("div", { class: "card" },
+    el("div", { class: "row" }, el("strong", { class: "grow" }, t("profile.title")),
+      el("span", { class: `pill ${p ? "ok" : "warning"}` }, t(p ? "profile.ready" : "profile.none"))),
+    el("p", { class: "muted" }, t("profile.intro")),
+    el("p", { class: "muted small" }, t("profile.for_title", { title: t(`title.${title}`) })),
+    p ? el("p", {}, profileLine(p), " ", el("span", { class: "muted" }, t(`profile.source.${p.source}`))) : null,
+    // United Kingdom's add-on has two areas, each with its own pass; Paris's has one switch.
+    ...(p ? (title === "united-kingdom" ? [toggle("addon_1"), toggle("addon_2")] : [toggle("addon")]) : []),
+    p ? toggle("star_item") : null,
+    el("p", { class: "muted small" }, t("profile.how")),
+    el("div", { class: "row" }, capture,
+      p ? el("button", { onclick: async () => {
+        if (!(await ask(t("profile.forget_ask")))) return;
+        await api("profile/remove", {});
+        await reloadPlayer();
+        show("my_files");
+      } }, t("profile.forget")) : null),
+    tradePanel());
 }
 
 // Local wireless values: the user pastes three values they found themselves.
@@ -1670,14 +1907,16 @@ const plainViews = {
     const box = el("div");
     // The game data folder ("archives") is only for 3D models, which are not built yet: its row
     // stays hidden until they are, so nobody links a folder that nothing reads.
-    const kinds = [["keys", false], ["executable", false], ["save", false], ["music", false]];
+    const exeKind = state.status?.titles?.find((x) => x.id === activeTitle())?.executable ?? "executable";
+    const exeVersion = state.status?.titles?.find((x) => x.id === activeTitle())?.version ?? "";
+    const kinds = [["keys", false], [exeKind, false], ["save", false], ["music", false]];
     for (const [kind, isDir] of kinds) {
       const links = data.links.filter((l) => l.kind === kind);
       const rows = links.length ? links.map((l) => el("div", { class: "row" },
         el("div", { class: "grow" },
           el("div", {}, l.label, " ", el("span", { class: `pill ${l.validation.status}` }, t(l.validation.message, l.validation.details))),
           el("div", { class: "path" }, l.path),
-          kind === "executable" ? el("div", { class: "muted" }, l.version ? t("files.version_ok", { v: l.version }) : t("files.version_unchecked")) : null,
+          kind === exeKind ? el("div", { class: "muted" }, l.version ? t("files.version_ok", { v: l.version }) : t("files.version_unchecked", { v: exeVersion })) : null,
           l.changed_since_link ? el("div", { class: "muted" }, t("files.changed")) : null),
         el("button", { title: t("files.unlink_note"), onclick: async () => {
           await api("files/unlink", { kind, path: l.path });
@@ -1686,7 +1925,8 @@ const plainViews = {
         } }, t("files.unlink")))) : [el("div", { class: "muted" }, t("files.not_linked"))];
       box.append(el("div", { class: "card" },
         el("div", { class: "row" },
-          el("div", { class: "grow" }, el("strong", {}, t(`files.kind.${kind}`)), el("div", { class: "muted" }, t(`files.kind.${kind}.hint`))),
+          el("div", { class: "grow" }, el("strong", {}, kind === exeKind ? t("files.kind.executable.for", { title: titleLabel(activeTitle()) }) : t(`files.kind.${kind}`)),
+            el("div", { class: "muted" }, t(`files.kind.${kind === exeKind ? "executable" : kind}.hint`))),
           el("button", { class: "primary", onclick: async () => {
             const path = await pick({ folder: isDir });
             if (!path) return;
@@ -1698,7 +1938,7 @@ const plainViews = {
         ...rows));
     }
     return [el("h1", {}, t("nav.my_files")), el("p", { class: "lead" }, t("files.intro")), box,
-      await localKeysCard(), el("p", { class: "muted" }, t("files.unlink_note"))];
+      await localKeysCard(), await profileCard(), el("p", { class: "muted" }, t("files.unlink_note"))];
   },
 
   async wifi_check() {
@@ -1743,7 +1983,10 @@ const plainViews = {
     return [el("h1", {}, t("nav.help")), el("p", { class: "card warn-text" }, t("app.free")), el("p", { class: "lead" }, t("help.body")),
       await checkerLibraryCard(),
       src === "default" ? el("p", { class: "muted" }, t("settings.music.credit")) : null,
-      el("p", { class: "muted" }, t("help.trademark"))];
+      el("p", { class: "muted" }, t("help.trademark")),
+      el("p", { class: "muted" }, state.status?.build
+        ? t("help.build_test", { v: state.status.version, b: state.status.build })
+        : t("help.build", { v: state.status?.version ?? "" }))];
   },
 };
 
@@ -1809,14 +2052,20 @@ async function ensureRadioHelper() {
   // read it once isn't asked again.
   let explained = false;
   try { explained = localStorage.getItem("cc.radio_explained") === "1"; } catch { /* no storage: explain */ }
-  if (!explained) {
-    const w = await api("wifi");
-    if (w.ok && w.data.radio && w.data.radio.helper === false) {
-      if (!(await ask(`${t("radio.ask_title")}\n\n${t("radio.start_hint")}`))) return false;
-      try { localStorage.setItem("cc.radio_explained", "1"); } catch { /* shown again next time */ }
-    }
+  // The core waits here while a helper that just handed the card back (3 minutes idle) is ending,
+  // then says whether one is running.
+  const w = await api("wifi");
+  const helperOff = w.ok && w.data.radio && w.data.radio.helper === false;
+  if (!explained && helperOff) {
+    if (!(await ask(`${t("radio.ask_title")}\n\n${t("radio.start_hint")}`))) return false;
+    try { localStorage.setItem("cc.radio_explained", "1"); } catch { /* shown again next time */ }
   }
-  const r = await hostRequest({ type: "radio-helper-start" }, "radio-helper");
+  let r = await hostRequest({ type: "radio-helper-start" }, "radio-helper");
+  // The ending helper's process can outlive its pipe by a moment: ask again until a new one starts.
+  for (let i = 0; helperOff && r.state === "running" && i < 15; i++) {
+    await new Promise((ok) => setTimeout(ok, 300));
+    r = await hostRequest({ type: "radio-helper-start" }, "radio-helper");
+  }
   renderBanner();
   if (r.state === "running" || r.state === "started") return true;
   toast(t(`radio.${["declined", "missing"].includes(r.state) ? r.state : "failed"}`));
@@ -1932,6 +2181,12 @@ async function show(id) {
   const main = document.getElementById("main");
   document.onkeydown = null;
   const f = feature(page.feature);
+  const mismatch = TABS.includes(page) ? titleMismatch() : null;
+  if (mismatch) {
+    main.className = "plain";
+    main.replaceChildren(el("h1", {}, t(`nav.${page.id}`)), mismatch);
+    return;
+  }
   if (plainViews[page.id]) {
     const content = f && !f.available ? [el("h1", {}, t(`nav.${page.id}`)), el("div", { class: "card" }, lockedPanel(f))] : await plainViews[page.id]();
     if (turn !== showTurn) return;
@@ -1976,7 +2231,7 @@ async function loadStrings(lang) {
 // in its settings file, so they come back the next time it opens.
 const UI_KEEP = { trade: ["filter", "sort", "star", "giant", "source"],
   boxes: ["picking"], // design notes 3.8: the cursor mode; the box opened comes from the save
-  gen: ["filter", "fixedOnly", "addon", "addonSet", "species", "form", "enc", "genes", "efforts", "plusminus", "ability", "gender", "star", "ball", "level"] };
+  gen: ["filter", "fixedOnly", "addon", "addonSet", "species", "form", "enc", "genes", "efforts", "plusminus", "ability", "gender", "star", "ball", "level", "title"] };
 let uiTimer = null;
 function rememberUi(tab) {
   const ui = { tab, save: state.save };
@@ -1995,6 +2250,7 @@ function restoreUi() {
 
 async function refresh() {
   state.status = (await api("status")).data;
+  state.profile = (await api("profile").catch(() => null))?.data?.profile ?? null;
   state.library = (await api("checker/library").catch(() => null))?.data ?? null;
   if (!state.colors?.length) state.colors = (await api("colors").catch(() => null))?.data?.colors ?? [];
   const lastTab = state.restored ? null : restoreUi();

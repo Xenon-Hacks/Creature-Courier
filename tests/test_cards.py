@@ -155,3 +155,29 @@ class CardServerTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_known_window_gives_public_event_dates_only_when_both_ends_are_known():
+    from creature_courier import cards
+    w = cards.known_window("united-kingdom", 1643)
+    assert w == {"start": "2022-09-16", "end": "2023-01-01"}
+    assert cards.known_window("united-kingdom", 999999) is None
+    assert cards.known_window("united-kingdom", "1643") is None
+    assert cards.known_window("paris", 1643) is None
+
+
+def test_every_known_window_is_a_real_span_and_ends_on_the_last_day_a_card_could_be_redeemed():
+    import datetime
+    import json
+    from creature_courier import cards
+    from creature_courier.cards import shared_file
+    listed = json.loads(shared_file("card-windows.json").read_text(encoding="utf-8"))["united-kingdom"]
+    assert len(listed) == 73
+    for number, w in listed.items():
+        assert str(int(number)) == number and set(w) == {"start", "end"}, number
+        assert datetime.date.fromisoformat(w["start"]) <= datetime.date.fromisoformat(w["end"]), number
+    # birthday cards were handed out until one day and could be redeemed for three months more;
+    # a card given out again later ends with its last run
+    for number, end in ((101, "2021-01-31"), (118, "2021-01-31"), (122, "2022-01-31"), (125, "2022-01-31"),
+                        (138, "2023-01-31"), (110, "2022-03-31")):
+        assert cards.known_window("united-kingdom", number)["end"] == end, number

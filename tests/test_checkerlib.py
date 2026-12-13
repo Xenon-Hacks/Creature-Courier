@@ -115,7 +115,7 @@ class LibraryTests(unittest.TestCase):
         fetch = feed(["1.3.0"], {"1.3.0": package("1.3.0")})
         folder = self.lib.get_newest(FAKE, fetch)
         # another checker program (an app update): tried again, still passes
-        other = (*FAKE, "--api", "2")
+        other = (*FAKE, "--api", "3")
         self.assertEqual(self.lib.choose(other), folder)
         # the file changed on disk and no longer passes
         (folder / LIB).write_bytes(b"BAD now")

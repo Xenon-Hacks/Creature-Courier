@@ -69,6 +69,7 @@ class SaveWriter:
         if not self._lock.acquire(blocking=False):
             raise SaveError("writing", "another change to a save is running")
         try:
+            self.boxes.guard(index)                 # never a save of another title
             path = self.boxes.path_for(index)
             try:
                 sha_before = file_sha256(path)
@@ -242,6 +243,18 @@ class SaveWriter:
         stored in their stored form (the first STORED_SIZE bytes of the decrypted record)."""
         from .records import STORED_SIZE  # noqa: PLC0415
         return self._put(index, raw[:STORED_SIZE], accept_warnings, received=received)
+
+    def take_out(self, index: int, box: int, slot: int) -> dict:
+        """Remove the creature in one box slot and write the save, keeping no copy. Used after a
+        real trade: the creature went to the console, so it must leave the save (no duplicate) and
+        must not be recoverable (putting it back would make a second copy of a creature now on the
+        console). The slot is left empty."""
+        def apply(c: Checker, h: str):
+            t = c.call("take_slot", save=h, box=int(box), slot=int(slot))
+            return t, {(int(box), int(slot))}, []
+
+        t, backup = self._change(index, apply)
+        return {"box": int(box), "slot": int(slot), "backup": backup}
 
     def put_back(self, index: int, entry_id: str, accept_warnings: bool = False) -> dict:
         if not _ID.match(entry_id or ""):

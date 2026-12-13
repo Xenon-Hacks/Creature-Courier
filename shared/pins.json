@@ -18,8 +18,8 @@
   "bundled_checker": {
     "_comment": "The checker lives in its own GPL-3.0 repository. Release packages bundle its compiled build of this commit plus that commit's source zip; the app never downloads it.",
     "repo": "Xenon-Hacks/creature-courier-checker",
-    "commit": "eef7833e665eb71aff7c9606a16980ee43bc5127",
-    "version": "0.1.0",
-    "api": 2
+    "commit": "6da2a0592e7374bc67322180e7c3ca824a0c9564",
+    "version": "0.2.1",
+    "api": 3
   }
 }

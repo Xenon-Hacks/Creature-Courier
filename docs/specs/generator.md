@@ -25,18 +25,54 @@ save.md's backup-and-verify rule) or **Discard**. Every result stays in
 Nothing about encounters is in this repository: species, forms, encounter lists, locations,
 balls and names all come from the checker library at run time.
 
-## 2. Checker operations (API 2)
+**With no save linked** the Generator works from the picked title's player profile (profile.py:
+owner name, 32-bit player id, owner gender, language, plus the star-roll item switch and the add-on
+switches), made from a capture trade or typed in. Each title keeps its own: Paris in
+`<data>/profile.json` (one add-on switch, `addon`), United Kingdom in
+`<data>/profile-united-kingdom.json` (one switch per add-on area, `addon_1` and `addon_2`, sent to
+the checker as `addon_parts` 0-3). The checker gets `profile` instead of `save`
+and builds a plain player record from it: no save is made, read or rebuilt. A result made this way
+is kept as a file (entry `"save": null`, `"profile": true`) and can only be sent by trade:
+**Add to boxes** is refused (`save.profile_entry`). A linked save always wins over the profile.
+The checker is told the title (`"title": "united-kingdom"`; none for Paris), so a profile's
+creatures are that title's, and United Kingdom offers only encounters of the add-on areas the
+profile has a pass for (`not_possible_addon` otherwise). With no profile for the picked title, every
+Generator call answers `save.no_player`; the other title's profile is never used.
+
+A capture trade makes the picked title's profile from a creature the user caught, by the same rule
+in both titles: the console's own name and 32-bit player id must both match the creature's original
+owner. Paris reads them from the console's player card; United Kingdom from the player block of the
+console's snapshot (the save's player status block: name at +0xB0, id at +0xA0). The app shows a
+plain creature, reads the console's pick, then (United Kingdom) says it is leaving the trade screen
+without a yes and leaves: nothing changes hands. The snapshot the app sends carries its own name and
+id there and in the card block (name at +0, shown six-digit ID at +0x1C), never the console's.
+
+Every result is kept under the file name the checker gives its kind of record (each title has its
+own), and its entry carries `"title"`, so its text can be made again as that title's record.
+
+## 2. Checker operations (API 3; `profile` may stand in for `save`, see above)
 
 | op | Arguments | Result |
 |---|---|---|
 | `gen_species` | `save` | `species[]` of `{species, forms[] {form, wild, giant, addon, fixed, gift}}` (counts of encounters; numbers only: no species or form names, the app shows species numbers like `#0025-1`) |
 | `gen_encounters` | `save`, `species`, `form` | `base` (base stats `hp atk def spa spd spe`, for the stat preview) and `encounters[]`: `index`, `kind` (`wild giant fixed gift trade`), `addon`, `location`, `location_name`, `level_min/max`, `giant`, `star` (the checker library's value: `Random`, `Never`, ...), `fixed_ball`, `flawless_genes`, `ability`, `gender_ratio`, `fixed_gender`, `fixed_plusminus`, `fixed_genes`, `star_rolls`, `star_rolls_item` |
 | `gen_balls` | `save`, `species`, `form`, `encounter` | `balls[]` `{ball, name}` the legality check accepts (tried on a sample) |
-| `generate` | `save`, `species`, `form`, `encounter`, optional `genes[6]` (-1 any), `plusminus`, `ability` (`1 2 h`), `gender` (`m f`), `star` (bool), `level`, `ball`, `efforts[6]`, `seconds` | `data_b64`, `details`, `legality`, `method` (`library`, `solver`, `random`), `ms` |
+| `generate` | `save`, `species`, `form`, `encounter`, optional `genes[6]` (-1 any), `plusminus`, `ability` (`1 2 h`), `gender` (`m f`), `star` (bool), `level` (met level, inside the encounter's range), `level_now` (raised after meeting: met level to 100; past the level where it evolves the legality answer warns, check `Evolution`), `ball`, `efforts[6]`, `moves[1-4]` (move numbers, 0 empty; refused with `not_possible_move`, `not_possible_move_twice` or `not_possible_move_form`), `seconds` | `data_b64`, `details`, `legality`, `method` (`library`, `solver`, `random`), `ms` |
 
 Order of stats in `genes` and `efforts`: HP, Atk, Def, SpA, SpD, Spe. The encounter `index` is the
 position in the checker library's list for that species and form (event gifts are not listed; those are
-cards). New error codes: `cannot_match` (no seed in the time allowed), `ball_not_allowed`.
+cards). New error codes: `cannot_match` (nothing found in the time allowed: worth trying again), `ball_not_allowed`, and for a choice the encounter can never have (answered at once, never retried): `not_possible_star_never`, `not_possible_star_always`, `not_possible_ability`, `not_possible_gender`, `not_possible_plusminus`.
+
+United Kingdom only. A creature met walking around (wild, and fixed encounters seen in the open)
+gets its genes and size from one starting number of 32 bits, so the checker looks at every one
+(`method` `solver`) and never answers `cannot_match` for those: it answers `not_possible_genes`
+when no starting number gives the asked genes, and `not_possible_genes_level` when one does only
+for the encounter met at its highest level. ★ is free of the starting number. Raids, eggs, gifts
+and in-game trades keep the timed tries. The add-on has two parts: an encounter says `addon` and
+`addon_part` (1 or 2, by its place; dens are part 0 because they can be joined from any save),
+and one in a part the save holds no travel key item for is left out of `gen_species` counts and
+`gen_encounters` (the others keep their `index`) and refused with `not_possible_addon`.
+`open_save` answers `addon` (any part) and `addon_parts` (bit 1 = part 1, bit 2 = part 2).
 
 ## 3. How a creature is made
 
@@ -83,7 +119,7 @@ odds, time and weather.
 
 | Method | Path | Body / query | Answer |
 |---|---|---|---|
-| GET | `/api/generator/species` | `save` | `species[]` (species and form numbers, no names), `plusminus[]` |
+| GET | `/api/generator/species` | `save` (left out: the player profile) | `species[]` (species and form numbers, no names), `plusminus[]` |
 | GET | `/api/generator/encounters` | `save`, `species`, `form` | checker `gen_encounters` |
 | GET | `/api/generator/balls` | `save`, `species`, `form`, `encounter` | checker `gen_balls` |
 | POST | `/api/generator/generate` | as checker `generate` plus `save` | the pending entry |
@@ -93,7 +129,9 @@ odds, time and weather.
 | GET | `/api/generator/history` | – | `entries[]` (newest first, at most 200) |
 
 Errors: `save.pending` (a result is waiting), `save.no_such_entry`, `save.bad_request`,
-`checker.cannot_match`, `checker.ball_not_allowed`, and save.md's.
+`save.no_player` (no save linked and no player profile), `save.needs_save` (no save given in a title
+other than Paris), `save.profile_entry` (made without a save),
+`checker.cannot_match`, `checker.ball_not_allowed`, `checker.not_possible_*`, and save.md's.
 
 ## 7. Not yet
 
@@ -106,4 +144,8 @@ area unlock from the save (the page has a tick box instead).
 The checker repository's tests: species and encounter lists, six fixed genes plus plusminus through the solver,
 a giant with six perfect genes, balls, the result going into a synthetic save, refusals.
 `tests/test_generator.py`: the core endpoints against the fake checker (one pending result,
-add, discard, history, bad input).
+add, discard, history, bad input; no save: refused without a profile, made from the profile with
+no save sent to the checker, trade only).
+
+
+`gen_moves` (`species`, `form`, `encounter`, optional `level`, `level_now`) answers `default` (the four moves Generate gives with nothing picked: the newest level-up moves at the level now) and `moves`: every move the creature could know there, each with `taught` / `record`, the selected title's own taught number as that title writes it, or null. The page never numbers moves itself, so every title brings its own list.

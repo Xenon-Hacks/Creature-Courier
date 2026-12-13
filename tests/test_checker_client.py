@@ -128,7 +128,7 @@ class RealChecker(unittest.TestCase):
                                   "CC_CHECKER_LIB_DIR": os.environ["CC_CHECKER_LIB_DIR"]})
         self.assertIsNotNone(loc)
         with checker.Checker(loc) as c:
-            self.assertEqual(c.hello["api"], 2)
+            self.assertEqual(c.hello["api"], 3)
             self.assertTrue(c.call("self_test")["passed"])
 
 

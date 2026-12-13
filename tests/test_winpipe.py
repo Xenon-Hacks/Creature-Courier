@@ -12,6 +12,7 @@ import socket
 import struct
 import sys
 import threading
+import time
 import unittest
 from pathlib import Path
 
@@ -128,6 +129,32 @@ class Client(unittest.TestCase):
         radio.close()
         a.close(); b.close()
 
+    def test_nothing_goes_to_a_helper_that_handed_the_card_back(self):
+        # After the idle hand-back the helper ends; a trade starting in that moment must not talk to
+        # it (it refuses everything), but wait for it to end and then look for a new one.
+        radio, helper, a, b = pair()
+        connects = [lambda: a.makefile("rwb", buffering=0)]
+
+        def connect():
+            if not connects:
+                raise OSError(2, "no helper serving the pipe")   # the old one is gone, no new one yet
+            return connects.pop()()
+        radio._connect = connect
+        radio.hello()
+        helper.send({"event": "card_released", "data": {}})
+        for _ in range(200):                     # the reader thread takes the event first: wait for it
+            if radio._card_back:
+                break
+            time.sleep(0.01)
+        threading.Timer(0.3, lambda: b.shutdown(socket.SHUT_RDWR)).start()   # the old helper ends a moment later
+        t0 = time.monotonic()
+        st = radio.status()
+        self.assertFalse(st["helper"])
+        self.assertLess(time.monotonic() - t0, 5)
+        self.assertEqual([r["method"] for r in helper.requests], ["hello"])
+        radio.close()
+        a.close()
+
     def test_eth_feature(self):
         radio, helper, a, b = pair(features=["eth"])
         got = []
@@ -196,6 +223,11 @@ class Client(unittest.TestCase):
         b.close()  # helper gone: pending and later calls fail at once, an 'error' event is raised
         with self.assertRaises(RadioError):
             radio._call("hang", timeout=2)
+        # the event comes from the reader thread: wait for it rather than race it
+        for _ in range(200):
+            if "error" in errors:
+                break
+            time.sleep(0.01)
         self.assertIn("error", errors)
         a.close()
 

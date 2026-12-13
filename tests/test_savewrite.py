@@ -78,6 +78,16 @@ class SaveWrite(unittest.TestCase):
         self.assertTrue((folder / "put-back" / f"{e['id']}.json").exists())
         self.assertEqual(len(self.backups()), 2)
 
+    def test_take_out_removes_a_slot_and_keeps_no_copy(self):
+        before = self.save.read_bytes()
+        self.assertEqual(self.boxes.box(0, 0)["slots"][6]["species"], 7)
+        r = self.w.take_out(0, 0, 6)
+        self.assertEqual((r["box"], r["slot"]), (0, 6))
+        self.assertIsNone(self.boxes.box(0, 0)["slots"][6])         # the slot is now empty
+        self.assertNotEqual(self.save.read_bytes(), before)         # the save was written
+        self.assertEqual([p.read_bytes() for p in self.backups()], [before])
+        self.assertEqual(self.w.released(0)["entries"], [])         # nothing is recoverable
+
     def test_refusals_change_nothing(self):
         before = self.save.read_bytes()
         with self.assertRaises(CheckerError) as c:

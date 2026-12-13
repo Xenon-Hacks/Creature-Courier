@@ -71,7 +71,7 @@ internal sealed class MainForm : Form
 
     static readonly Dictionary<string, string> KindText = new()
     {
-        ["keys"] = "Keys file", ["executable"] = "Program file", ["save"] = "Save files", ["music"] = "Music (optional)",
+        ["keys"] = "Keys file", ["executable"] = "Program file (Paris)", ["executable-united-kingdom"] = "Program file (United Kingdom)", ["save"] = "Save files", ["music"] = "Music (optional)",
     };
 
     public MainForm()
@@ -403,7 +403,9 @@ internal sealed class MainForm : Form
         if (_drives.SelectedItem is not DriveItem item) { Log("Pick a USB drive first."); return; }
         if (_system == null) { Log($"A new stick needs {SystemImage.FileName} next to this program."); return; }
         if (!KeysOk()) return;
-        var missing = new[] { "keys", "executable", "save" }.Where(k => _picks[k].Count == 0).Select(k => KindText[k].ToLowerInvariant()).ToList();
+        var missing = new[] { "keys", "save" }.Where(k => _picks[k].Count == 0).Select(k => KindText[k].ToLowerInvariant()).ToList();
+        // One program file is enough: each title trades with its own.
+        if (_picks["executable"].Count == 0 && _picks["executable-united-kingdom"].Count == 0) missing.Insert(Math.Min(1, missing.Count), "program file");
         if (LocalKeys.Parse(KeysJson()).Count < LocalKeys.Entries.Count) missing.Add("three local wireless values");
         if (missing.Count > 0 && MessageBox.Show(this,
                 $"You have not picked your {string.Join(", ", missing)}. The stick will start, but it cannot trade until they are on it.\n\nMake the stick anyway?",

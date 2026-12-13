@@ -21,16 +21,16 @@ namespace CreatureCourier.StickTool;
 public static class UserFiles
 {
     public const string StickRoot = "/data";
-    public static readonly string[] Kinds = { "keys", "executable", "save", "music" };
+    public static readonly string[] Kinds = { "keys", "executable", "executable-united-kingdom", "save", "music" };
 
     static readonly Dictionary<string, string> Folder = new()
     {
-        ["keys"] = "keys", ["executable"] = "program", ["save"] = "saves", ["music"] = "music",
+        ["keys"] = "keys", ["executable"] = "program", ["executable-united-kingdom"] = "program-united-kingdom", ["save"] = "saves", ["music"] = "music",
     };
 
     static readonly Dictionary<string, long> MaxBytes = new()
     {
-        ["keys"] = 256 * 1024, ["executable"] = 512L * 1024 * 1024, ["save"] = 64L * 1024 * 1024, ["music"] = 200L * 1024 * 1024,
+        ["keys"] = 256 * 1024, ["executable"] = 512L * 1024 * 1024, ["executable-united-kingdom"] = 512L * 1024 * 1024, ["save"] = 64L * 1024 * 1024, ["music"] = 200L * 1024 * 1024,
     };
 
     public sealed record Pick(string Kind, string Path);

@@ -338,6 +338,24 @@ public class UserFilesTests
     }
 
     [Fact]
+    public void EachTitleGetsItsOwnProgramFile()
+    {
+        using var t = new TempDir();
+        var data = t.Sub("data");
+        var picks = new List<UserFiles.Pick>
+        {
+            new("executable", t.File("pc/first/main", "program one")),
+            new("executable-united-kingdom", t.File("pc/second/main", "program two")),
+        };
+        Assert.Equal(2, UserFiles.Write(data, picks, null).Copied);
+        var links = JsonNode.Parse(System.IO.File.ReadAllText(System.IO.Path.Combine(data, "myfiles.json")))!["links"]!.AsArray();
+        var byKind = links.ToDictionary(l => l!["kind"]!.GetValue<string>(), l => l!["path"]!.GetValue<string>());
+        Assert.Equal("/data/files/program/main", byKind["executable"]);
+        Assert.Equal("/data/files/program-united-kingdom/main", byKind["executable-united-kingdom"]);
+        Assert.Equal("program two", System.IO.File.ReadAllText(System.IO.Path.Combine(data, "files", "program-united-kingdom", "main")));
+    }
+
+    [Fact]
     public void UpdateKeepsTheOldSaveAndOtherLinks()
     {
         using var t = new TempDir();

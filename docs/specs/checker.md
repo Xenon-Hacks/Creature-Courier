@@ -61,23 +61,23 @@ Binary data travels as base64 strings (`data_b64`). Record bytes are always the 
 stored** form (the `.pa9` layout), never party format.
 
 Error codes: `bad_request`, `unknown_op`, `no_such_save`, `not_a_save`, `unsupported_game`,
-`bad_slot`, `empty_slot`, `bad_record`, `io`, `cancelled`, `internal`; API 2 adds `slot_locked`,
+`not_for_title`, `bad_slot`, `empty_slot`, `bad_record`, `io`, `cancelled`, `internal`; API 2 adds `slot_locked`,
 `slot_taken`, `boxes_full`, `refused`, `warnings` (save.md).
 
 ## 3. Operations (API version 1)
 
 | op | Arguments | Result |
 |---|---|---|
-| `hello` | – | `api` (2), `checker` (version), `library` (loaded version), `runtime` |
-| `self_test` | – | `passed`, `checks[]`: makes a blank save in memory, generates a legal creature from the checker library's own encounter data, places it, reads it back, analyses it. Used after install and before "get newest" the checker library |
+| `hello` | – | `api` (3), `checker` (version), `library` (loaded version), `runtime` |
+| `self_test` | – | `passed`, `checks[]`: generates a legal creature from the checker library's own encounter data for a plain player record (no save, not even a blank one), writes its bytes out, reads them back, analyses it. Used after install and before "get newest" the checker library |
 | `set_language` | `lang`: `en ja fr it de es ko zh-Hans zh-Hant` | `lang`. Names and legality text in later answers use it |
 | `strings` | `kinds[]` of `moves items abilities plusminus types balls` (no `species`: the app shows species numbers only, so `species` is refused with `bad_request`) | `{kind: [names by id]}` for the UI (never stored in the repo) |
-| `open_save` | `path` | `save` (handle), `game`, `generation`, `owner_name`, `owner_id`, `owner_sid`, `language`, `boxes`, `slots_per_box`, `party_count`, `box_names[]`, `sha256` of the file |
+| `open_save` | `path` | `save` (handle), `title` (code name, or `null` for a game the app does not work with), `supported`, `can` `{generator, cards, odds}`, `generation`, `owner_name`, `owner_id`, `owner_sid`, `language`, `boxes`, `slots_per_box`, `party_count`, `box_names[]`, `sha256` of the file |
 | `close_save` | `save` | `{}` |
 | `list_box` | `save`, `box` | `box`, `name`, `slots[]`: `null` or a **summary** |
 | `list_party` | `save` | `slots[]` of summaries |
 | `get_slot` | `save`, `box`+`slot` or `party` | **details** |
-| `read_record` | `data_b64` | **details** (for `.pa9` files and received creatures) |
+| `read_record` | `data_b64`, optional `title` (default `paris`) | **details** (for `.pa9` files and received creatures) |
 | `export_slot` | `save`, `box`+`slot` or `party` | `data_b64`, `file_name` suggestion |
 | `check` | `save`+slot, or `data_b64` | **legality** |
 | `check_all` | `save` | progress lines, then `entries[]` of `{box, slot \| party, species, legality}`, `summary` `{passed, warnings, refused}` |
@@ -85,7 +85,7 @@ Error codes: `bad_request`, `unknown_op`, `no_such_save`, `not_a_save`, `unsuppo
 | `quit` | – | `{}`, then the process exits 0 |
 
 **Summary:** `species` (species number), `form`, `nickname`, `level`, `star` (`none|star|square`),
-`giant`, `gender` (`m|f|-`), `egg`, `mine` (belongs to the save's player), `owner_name`, `owner_id`,
+`giant`, `gender` (`m|f|-`), `egg`, `mine` (belongs to the save's player), `owner_name`, `owner_fixed` (kind, when the game is the original owner), `owner_id`,
 `plusminus_name`, `gene_total`, `perfect_genes` (genes at 31), `record_sha256`;
 in `list_box` also `locked: true` for slots the game keeps (locked or on the battle team).
 
@@ -102,19 +102,48 @@ check, message}` (message in the session language, from the checker library's lo
 ## 4. Saves
 
 - `open_save` reads the file into memory and never keeps it open. the checker library detects the game.
-  If it cannot, but the file decrypts as the current game's block format, the checker opens it
-  as that game; otherwise `not_a_save`.
-- Only the current game (the one the app trades with) is `ok` for boxes and trade; other games
-  answer `unsupported_game` for now.
+  If it cannot, but the file decrypts as one title's block format, the checker opens it as that
+  title's game; otherwise `not_a_save`.
+- Titles are known by code name only: `paris` and `united-kingdom`. The game's own name or
+  initials never leave the checker. A save of either title opens, lists, checks, takes and puts
+  records, writes, and has the Generator (United Kingdom adds the encounter kinds `egg` and
+  `raid`; raid dens that read the same are listed once; a made creature is moved to the chosen
+  level only when the check still passes, else the checker asks the library again). A made
+  creature whose original owner is the game's own (in-game trade, some gifts) has `owner_name`
+  null and `owner_fixed` set to its kind; the page names the kind instead. Any record the game
+  itself traded to the player (met in an in-game trade) is described the same way in boxes, and
+  its `nickname` (the game's own) is null. Each encounter says
+  `level_choice`: false for raids and fixed encounters (they come at the game's own level, so the
+  page offers only `level_min`); otherwise any level in the range can be made. Cards and odds
+  are Paris only so far: for another title they answer `not_for_title` (and `can` says so, so
+  the page can hide them). A player profile is Paris's unless the request names `title`. Games that are
+  not a title answer `unsupported_game`.
+- A bare record (`read_record`, `check` with `data_b64`, `trade_record`, `odds`) is read as the
+  open save's title when a `save` is given, else as the `title` argument, else as Paris.
+- `trade_record` also answers `in_title`: whether the record's title has that species and form at
+  all. The app refuses an offer with `in_title` false (`trade.offer_not_in_title`) before the
+  radio is touched: the console would show a stand-in and could not keep it.
 - Writing (release, put back, receiving into a box, Generator "add to boxes") is API 2, in
   save.md: write beside, re-read, verify only the intended slots changed, timestamped backup,
-  then swap. `hello` answers `api` 2. The Generator's operations (`gen_species`,
+  then swap. The Generator's operations (`gen_species`,
   `gen_encounters`, `gen_balls`, `generate`) are in generator.md.
+- API 3: the Generator's operations, `make_gift` and `odds` take `profile` instead of `save` when
+  no save is linked: `{owner_name (1-12 characters), id32 (0-4294967295), gender (0|1), language
+  (the library's language number, not 0 or 6), star_item (bool)}`, plus `addon_parts` (0-3) for
+  United Kingdom, whose profile the request marks with `"title": "united-kingdom"`. The checker builds the
+  library's plain player record from it (never a save, not even a blank one); a bad field answers
+  `bad_request`. Two operations read a received creature for the player profile:
+  `record_owner` (`data_b64` → `owner_name`, `id32`, `gender`, `language`, `current_handler`,
+  `caught_in` (the title whose game it was caught in, or null), `checksum_ok`) and
+  `placeholder_offer` (`owner_name`, `id32`, `gender`, `language`, optional `title` → the same
+  shape as `trade_record`: a legal common creature made for that player, offered in a capture
+  trade that is cancelled before anything changes hands).
 
 ## 5. Tests
 
 - The checker repository's `checker/tests/`: xUnit, synthetic only. A test save is built in memory from the checker library's blank
   save with creatures generated from the checker library's encounter data; nothing from a real console.
+  Only the tests do this: the shipped checker never makes a save (maintainer's rule).
 - Protocol tests run the real program over pipes (hello, self_test, open/list/details/check,
   progress, cancel, bad input).
 - The Python client (`app/creature_courier/checker.py`) is tested against a fake checker

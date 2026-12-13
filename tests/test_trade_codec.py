@@ -56,6 +56,14 @@ class Aes(unittest.TestCase):
         self.assertEqual(aes.session_key(k, H("00112233445566778899aabbccddeeff")),
                          H("69c4e0d86a7b0430d8cdb78070b4c55a"))
 
+    def test_session_key_v8_from_seed(self):
+        # The older session key: four little-endian xorshift128 words, then one ECB block.
+        words = aes._xorshift128_words(0x12345678, 4)
+        self.assertEqual(words, [0x4bb878ee, 0x5c066d33, 0x130ad179, 0x872afc5c])
+        plaintext = b"".join(w.to_bytes(4, "little") for w in words)
+        self.assertEqual(aes.session_key_v8(bytes(range(16)), 0x12345678),
+                         aes.AES128(bytes(range(16))).encrypt_block(plaintext))
+
 
 def soup(n, seed):
     words = [b"north ", b"gate ", b"river ", b"field ", b"\x00\x01\x02", b"courier "]
@@ -137,6 +145,38 @@ class Zstd(unittest.TestCase):
 
     def test_xxh64(self):
         self.assertEqual(zstd.xxh64(b""), 0xEF46DB3751D8E999)
+
+
+class V8KeyProof(unittest.TestCase):
+    """Recovering the older-session (version 0x84) game key by proof against one packet, the way
+    the app does at runtime for the second title. Made-up game key; real recipe."""
+
+    def test_verifier_finds_the_game_key(self):
+        from creature_courier.trade import wire
+        from creature_courier.gamefile import keysearch
+
+        game_key = bytes(range(16))              # stand-in for the game's 16-byte crypto key
+        seed32 = 0x13572468
+        session_id = H("a1b2c3d4")
+        mac = H("0a1b2c3d4e5f")                  # the sending station's MAC
+        room = wire.Room(aes.AESGCM(aes.session_key_v8(game_key, seed32), tag_len=16),
+                         0, session_id=session_id, own_mac=mac)
+        pkt = wire.Packet(dst_var=0, src_var=0, packet_id=0x0102030405060708,
+                          messages=[wire.MessageV8(0x24000000, b"hello")],
+                          conn_id=0, version=wire.VERSION_ENCRYPTED_V8)
+        raw = wire.encode_packet_v8(room, pkt, sender_mac=mac)   # as if the console sent it
+
+        verify = keysearch.packet_verifier_v8(raw, session_id, seed32, mac)
+        self.assertTrue(verify(game_key))                        # the right key authenticates
+        self.assertFalse(verify(bytes(16)))                      # a wrong (all-zero) key does not
+        # the proof loop picks the real key out of a list of candidates
+        cands = [bytes([1]) * 16, bytes([2]) * 16, game_key, bytes([3]) * 16]
+        self.assertEqual(keysearch.prove(cands, verify), game_key)
+
+    def test_verifier_rejects_a_non_0x84_packet(self):
+        from creature_courier.gamefile import keysearch
+        with self.assertRaises(ValueError):
+            keysearch.packet_verifier_v8(b"\x00" * 48, H("a1b2c3d4"), 0x13572468, H("0a1b2c3d4e5f"))
 
 
 if __name__ == "__main__":

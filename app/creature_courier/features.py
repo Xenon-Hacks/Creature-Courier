@@ -21,6 +21,7 @@ from typing import Callable
 #   component:<id>  a component installed by the app (e.g. the checker)
 #   radio           a Wi-Fi card that passes the capability check
 #   build:<flag>    enabled in this build (build and platform flags)
+#   player          who the player is: a valid save link, or else the player profile
 
 
 @dataclass(frozen=True)
@@ -45,10 +46,11 @@ FEATURES: tuple[Feature, ...] = (
     Feature("boxes", ("file:save", "component:checker")),
     Feature("release_restore", ("file:save", "component:checker")),
     Feature("legality_report", ("file:save", "component:checker")),
-    Feature("generator", ("file:save", "component:checker")),
-    Feature("wonder_cards_send", ("file:save", "file:keys", "file:executable", "component:checker", "radio")),
-    # Need keys + executable (+ save for the player identity, + a card).
-    Feature("trade", ("file:keys", "file:executable", "file:save", "component:checker", "radio")),
+    Feature("generator", ("player", "component:checker")),     # no save: works from the player profile
+    Feature("wonder_cards_send", ("player", "file:keys", "file:executable", "component:checker", "radio")),
+    # Need keys + executable. Who the user is comes from the save or the player profile, checked
+    # per trade by the server; a capture trade (which makes the profile) needs neither.
+    Feature("trade", ("file:keys", "file:executable", "component:checker", "radio")),
     Feature("version_check", ("file:executable",)),
     # Platform-only (the stick has no desktop, so the app turns the computer off itself).
     Feature("power_off", ("build:platform_stick",)),

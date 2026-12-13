@@ -147,6 +147,7 @@ def _readable(check: Callable[[Path], Validation]) -> Callable[[Path], Validatio
 VALIDATORS: dict[str, Callable[[Path], Validation]] = {
     "keys": _readable(validate_keys),
     "executable": _readable(validate_executable),
+    "executable-united-kingdom": _readable(validate_executable),
     "save": _readable(validate_save),
     "archives": _readable(validate_archives),
     "music": _readable(validate_music),

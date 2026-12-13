@@ -111,6 +111,82 @@ class TradeApi(unittest.TestCase):
         st, r = self.req("POST", "/api/trade/start", {"save": 0, "source": {"generated": True}})
         self.assertEqual((st, r["error"]), (422, "trade.generated_other_save"))
 
+    def test_second_title_offers_like_the_first(self):
+        # United Kingdom trades a creature of its own save; the checks are the same.
+        self.link_files()
+        uk = self.root / "uk.sav"
+        uk.write_bytes(b"UKSAVE" + b"\x00" * 58)
+        self.app.myfiles._links.append(Link("save", str(uk), "UK"))
+        st, r = self.req("GET", "/api/boxes/saves")
+        self.assertEqual([(s["title"], s["can"]["cards"]) for s in r["saves"]], [("paris", True), ("united-kingdom", True)])
+        self.assertEqual([s["started"] for s in r["saves"]], ["2026-11-20", "2026-11-20"])   # the Cards page's date warning
+        # a save of the other title is listed, never loaded: not for a trade, its boxes or a write
+        st, r = self.req("POST", "/api/trade/check", {"save": 1, "source": {"box": 0, "slot": 1}})
+        self.assertEqual((st, r["error"]), (422, "checker.other_title"))
+        st, r = self.req("GET", "/api/boxes/all?save=1")
+        self.assertEqual(r["error"], "checker.other_title")
+        self.req("POST", "/api/settings", {"title": "united-kingdom"})
+        st, r = self.req("GET", "/api/boxes/all?save=0")
+        self.assertEqual(r["error"], "checker.other_title")
+        # each title has its own game file: Paris's does not count for a United Kingdom save
+        st, r = self.req("POST", "/api/trade/check", {"save": 1, "source": {"box": 0, "slot": 1}})
+        self.assertEqual((st, r["error"]), (422, "trade.files_missing"))
+        exe = next(l for l in self.app.myfiles._links if l.kind == "executable")
+        self.app.myfiles._links.append(Link("executable-united-kingdom", exe.path, "uk"))
+        st, r = self.req("POST", "/api/trade/check", {"save": 1, "source": {"box": 0, "slot": 1}})
+        self.assertEqual((st, r["result"]), (200, "pass"))
+        self.assertFalse(self.req("GET", "/api/trade/status")[1]["busy"])
+        st, r = self.req("POST", "/api/trade/check", {"save": 1, "source": {"box": 0, "slot": 5}})
+        self.assertEqual((st, r["error"]), (422, "trade.offer_refused"))
+        st, r = self.req("POST", "/api/trade/check", {"save": 1, "source": {"box": 1, "slot": 2}})
+        self.assertEqual((st, r["error"]), (409, "trade.offer_warnings"))
+        # the checker is told the title with every bare record
+        tr, _ = self.app.trades._offer_checked(1, {"box": 0, "slot": 1}, True)
+        self.assertEqual(self.app.trades._as_title(), {"title": "united-kingdom"})
+        self.assertEqual(len(__import__("base64").b64decode(tr["encrypted_party_b64"])), 344)
+        self.req("POST", "/api/settings", {"title": "paris"})
+        self.app.trades._offer_checked(0, {"box": 0, "slot": 1}, True)
+        self.assertEqual(self.app.trades._as_title(), {})
+
+    def test_a_species_the_title_lacks_is_not_offered(self):
+        self.link_files()
+        checker = self.app.checker.get()
+        real = checker.call
+
+        def call(op, **kw):
+            r = real(op, **kw)
+            return dict(r, in_title=False) if op == "trade_record" else r
+        checker.call = call
+        try:
+            st, r = self.req("POST", "/api/trade/check", {"save": 0, "source": {"box": 0, "slot": 1}})
+        finally:
+            checker.call = real
+        self.assertEqual((st, r["error"]), (422, "trade.offer_not_in_title"))
+
+    def test_title_switcher_picks_the_game_file(self):
+        def trade_missing():
+            st, r = self.req("GET", "/api/status")
+            return r["title"], next(f for f in r["features"] if f["id"] == "trade")["missing"]
+        self.link_files()
+        exe = next(l for l in self.app.myfiles._links if l.kind == "executable")
+        big = Path(exe.path).read_bytes() + b"\0" * (1 << 20)      # My files wants a full-size game file
+        Path(exe.path).write_bytes(big)
+        st, r = self.req("GET", "/api/status")
+        self.assertEqual([x["id"] for x in r["titles"]], ["paris", "united-kingdom"])
+        self.assertNotIn("file:executable", trade_missing()[1])
+        self.req("POST", "/api/settings", {"title": "united-kingdom"})
+        self.assertEqual(trade_missing()[0], "united-kingdom")
+        self.assertIn("file:executable", trade_missing()[1])      # its own game file is not linked yet
+        st, r = self.req("POST", "/api/files/link", {"kind": "executable-united-kingdom", "path": exe.path})
+        self.assertEqual(st, 200, r)
+        self.assertNotIn("file:executable", trade_missing()[1])
+        st, r = self.req("GET", "/api/files")
+        self.assertIn("version", next(l for l in r["links"] if l["kind"] == "executable-united-kingdom"))
+        self.req("POST", "/api/settings", {"title": "somewhere"})  # unknown titles are ignored
+        self.assertEqual(trade_missing()[0], "united-kingdom")
+        self.req("POST", "/api/settings", {"title": "paris"})
+        self.assertEqual(trade_missing()[0], "paris")
+
     def test_offer_is_checked_before_the_radio(self):
         self.link_files()
         st, r = self.req("POST", "/api/trade/check", {"save": 0, "source": {"box": 0, "slot": 5}})
@@ -121,6 +197,25 @@ class TradeApi(unittest.TestCase):
         st, r = self.req("POST", "/api/trade/check", {"save": 0, "source": {"box": 1, "slot": 2}, "accept_warnings": True})
         self.assertEqual((st, r["result"]), (200, "warn"))
         self.assertFalse(self.req("GET", "/api/trade/status")[1]["busy"])
+
+    def test_the_title_cannot_be_switched_while_a_trade_runs(self):
+        # A running trade boxes and takes out in the save of the title it started in.
+        real = self.app.trades.status
+        before = self.app.title().id
+        other = "united-kingdom" if before == "paris" else "paris"
+        self.app.trades.status = lambda: dict(real(), busy=True)
+        try:
+            st, r = self.req("POST", "/api/settings", {"title": other})
+            self.assertEqual((st, r["error"]), (409, "title.trade_running"))
+            self.assertEqual(self.app.title().id, before)
+            st, r = self.req("POST", "/api/settings", {"title": before, "theme": "dark"})   # the same title: nothing to refuse
+            self.assertEqual((st, r.get("theme")), (200, "dark"))
+            st, r = self.req("POST", "/api/settings", {"ui": {"tab": "trade"}})             # the page's own notes still save
+            self.assertEqual(st, 200)
+        finally:
+            self.app.trades.status = real
+        st, r = self.req("POST", "/api/settings", {"title": other})
+        self.assertEqual((st, self.app.title().id), (200, other))
 
     def test_radio_failure_ends_cleanly(self):
         self.link_files()
@@ -137,6 +232,22 @@ class TradeApi(unittest.TestCase):
         self.assertTrue((self.app.data.root / "trade-identity.json").is_file())
         st, r = self.req("POST", "/api/trade/stop", {})
         self.assertEqual(st, 200)
+
+    def test_identity_account_id_is_persisted_and_migrated(self):
+        t = self.app.trades
+        ident = t._identity()
+        self.assertEqual(len(ident.account_id), 16)
+        p = self.app.data.root / "trade-identity.json"
+        d = json.loads(p.read_text(encoding="utf-8"))
+        self.assertEqual(d["account_id"], ident.account_id.hex())
+        self.assertEqual(t._identity().account_id, ident.account_id)       # stable across calls
+        # an older file without an account id gains one, keeping its player id and address
+        p.write_text(json.dumps({"player_id": d["player_id"], "mac": d["mac"]}), encoding="utf-8")
+        migrated = t._identity()
+        self.assertEqual(migrated.player_id.hex(), d["player_id"])
+        self.assertEqual(migrated.mac.hex(), d["mac"])
+        self.assertEqual(len(migrated.account_id), 16)
+        self.assertEqual(json.loads(p.read_text(encoding="utf-8"))["account_id"], migrated.account_id.hex())
 
     def _card(self, start):
         data = bytes(range(64))
@@ -164,6 +275,146 @@ class TradeApi(unittest.TestCase):
             time.sleep(0.05)
             st, r = self.req("GET", "/api/trade/status")
         self.assertEqual(r["result"]["line"], "L_no_passphrase")
+
+    def test_second_title_sends_a_card_from_its_save(self):
+        self.link_files()
+        uk = self.root / "uk.sav"
+        uk.write_bytes(b"UKSAVE" + b"\x00" * 58)
+        self.app.myfiles._links.append(Link("save", str(uk), "UK"))
+        self.req("POST", "/api/settings", {"title": "united-kingdom"})
+        exe = next(l for l in self.app.myfiles._links if l.kind == "executable")
+        self.app.myfiles._links.append(Link("executable-united-kingdom", exe.path, "uk"))
+        blob = self._card(None)
+        st, r = self.req("POST", "/api/trade/start", {"save": 1, "source": {"card": blob}})
+        self.assertEqual(st, 200, r)
+        self.assertEqual([x["id"] for x in r["lines"][:2]], ["L_card", "L_card_ok"])
+        # The made gift is kept as its own title's kind of file.
+        self.assertEqual([p.suffix for p in self.app.data.gifts.glob("gift-*")], [".uk8"])
+
+    # ---- player profile (no save)
+    def _rec(self, owner=None):
+        import base64 as b64
+        rec = {"from": [0, 1]}
+        if owner:
+            rec["owner"] = owner
+        return b64.b64encode(json.dumps(rec, sort_keys=True).encode()).decode()
+
+    def test_profile_endpoints(self):
+        self.assertEqual(self.req("GET", "/api/profile"), (200, {"profile": None, "title": "paris"}))
+        st, r = self.req("POST", "/api/profile/set", {"owner_name": "Ana", "id32": 70000123, "gender": 1, "language": 2})
+        self.assertEqual(st, 200, r)
+        self.assertEqual(r["profile"], {"owner_name": "Ana", "id32": 70000123, "gender": 1, "language": 2,
+                                        "addon": False, "star_item": False, "source": "manual"})
+        self.assertEqual(r["title"], "paris")
+        st, r = self.req("POST", "/api/profile/set", {"addon": True})            # a switch keeps the source
+        self.assertEqual((r["profile"]["addon"], r["profile"]["source"]), (True, "manual"))
+        for bad, code in (({"owner_name": ""}, "profile.bad_name"), ({"owner_name": "x" * 13}, "profile.bad_name"),
+                          ({"id32": -1}, "profile.bad_id"), ({"gender": 2}, "profile.bad_gender"),
+                          ({"language": 6}, "profile.bad_language")):
+            self.assertEqual(self.req("POST", "/api/profile/set", bad), (422, {"error": code}))
+        self.assertEqual(self.req("POST", "/api/profile/remove", {})[1], {"removed": True})
+        self.assertFalse((self.app.data.root / "profile.json").exists())
+
+    def test_capture_becomes_the_profile_only_for_the_players_own_catch(self):
+        import base64 as b64
+        t = self.app.trades
+        mine = b64.b64decode(self._rec({"owner_name": "Ana", "id32": 70000123, "gender": 1, "language": 5}))
+        self.assertEqual(t._captured(mine, None), {"ok": False, "why": "profile.no_card"})
+        self.assertEqual(t._captured(mine, (70000123, "Someone")), {"ok": False, "why": "profile.not_yours"})
+        self.assertEqual(t._captured(mine, (1, "Ana")), {"ok": False, "why": "profile.not_yours"})
+        self.assertFalse((self.app.data.root / "profile.json").exists())
+        r = t._captured(mine, (70000123, "Ana"))
+        self.assertTrue(r["ok"], r)
+        self.assertEqual(self.req("GET", "/api/profile")[1]["profile"],
+                         {"owner_name": "Ana", "id32": 70000123, "gender": 1, "language": 5,
+                          "addon": False, "star_item": False, "source": "trade"})
+        # nothing of the creature is kept: it never left the console
+        self.assertEqual(list(self.app.data.received.iterdir()), [])
+
+    def test_no_save_trade_needs_a_profile_but_a_capture_does_not(self):
+        self.link_files()
+        st, r = self.req("POST", "/api/trade/check", {"save": None, "source": {"generated": True}})
+        self.assertEqual((st, r["error"]), (422, "trade.no_profile"))
+        st, r = self.req("POST", "/api/trade/start", {"save": None, "source": {"box": 1, "slot": 2}})
+        self.assertEqual((st, r["error"]), (422, "trade.no_profile"))
+        st, r = self.req("POST", "/api/trade/start", {"save": None, "source": {"capture": True}})
+        self.assertEqual(st, 200, r)
+        self.assertTrue(self.app.trades.current.offer.capture)
+        deadline = time.monotonic() + 10
+        while r["busy"] and time.monotonic() < deadline:
+            time.sleep(0.05)
+            st, r = self.req("GET", "/api/trade/status")
+        self.assertEqual(r["result"]["line"], "L_no_passphrase")
+        self.req("POST", "/api/profile/set", {"owner_name": "Ana", "id32": 70000123, "gender": 1, "language": 2})
+        st, r = self.req("POST", "/api/trade/start", {"save": None, "source": {"box": 1, "slot": 2}})
+        self.assertEqual((st, r["error"]), (422, "error.bad_request"))           # boxes need a save
+
+    def _uk(self):
+        exe = next(l for l in self.app.myfiles._links if l.kind == "executable")
+        self.app.myfiles._links.append(Link("executable-united-kingdom", exe.path, "uk"))
+        self.req("POST", "/api/settings", {"title": "united-kingdom"})
+
+    def test_second_title_trades_from_its_own_profile(self):
+        """United Kingdom has a player profile of its own: without a save its trades use that one,
+        never Paris's. A capture needs none (it is how a profile is made)."""
+        self.link_files()
+        self.req("POST", "/api/profile/set", {"owner_name": "Ana", "id32": 70000123, "gender": 1, "language": 2})
+        self._uk()
+        blob = self._card(None)
+        for source in ({"card": blob}, {"generated": True}):
+            st, r = self.req("POST", "/api/trade/start", {"save": None, "source": source})
+            self.assertEqual((st, r.get("error")), (422, "trade.no_profile"), source)
+        st, r = self.req("POST", "/api/trade/check", {"save": None, "source": {"capture": True}})
+        self.assertEqual((st, r), (200, {"result": "pass"}))
+        st, r = self.req("POST", "/api/profile/set", {"owner_name": "Robin", "id32": 0x0BADF00D, "gender": 0,
+                                                      "language": 2, "addon_2": True})
+        self.assertEqual((st, r["title"]), (200, "united-kingdom"), r)
+        sent = []
+        real = self.app.checker.get().call
+        self.app.checker.get().call = lambda op, **k: (sent.append((op, k)), real(op, **k))[1]
+        st, r = self.req("POST", "/api/trade/start", {"save": None, "source": {"card": blob}})
+        self.assertEqual(st, 200, r)
+        gift = next(k for op, k in sent if op == "make_gift")
+        self.assertEqual((gift["title"], gift["profile"]["owner_name"], gift["profile"]["addon_parts"]),
+                         ("united-kingdom", "Robin", 2))
+        self.assertEqual([p.suffix for p in self.app.data.gifts.glob("gift-*")], [".uk8"])
+        from creature_courier.trade import identity
+        self.assertEqual(identity.parse_card(self.app.trades._card_for(None, capture=False)), (0x0BADF00D, "Robin"))
+
+    def test_second_title_capture_needs_the_consoles_name_and_id_like_paris(self):
+        import base64 as b64
+        from creature_courier import profile
+        t = self.app.trades
+        t._record_title = "united-kingdom"
+        own = {"owner_name": "Robin", "id32": 0x0BADF00D, "gender": 0, "language": 2}
+        mine = b64.b64decode(self._rec(own))
+        self.assertEqual(t._captured(mine, None), {"ok": False, "why": "profile.no_card"})
+        self.assertEqual(t._captured(mine, (0x0BADF00D, "Someone")), {"ok": False, "why": "profile.not_yours"})
+        self.assertEqual(t._captured(mine, (1, "Robin")), {"ok": False, "why": "profile.not_yours"})
+        self.assertIsNone(profile.load(self.app.data.root, "united-kingdom"))
+        profile.save(self.app.data.root, {**own, "owner_name": "Old", "addon_1": True, "star_item": True}, "united-kingdom")
+        r = t._captured(mine, (0x0BADF00D, "Robin"))
+        self.assertTrue(r["ok"], r)
+        self.assertEqual((r["title"], r["profile"]), ("united-kingdom", {
+            "owner_name": "Robin", "id32": 0x0BADF00D, "gender": 0, "language": 2, "addon_1": True, "addon_2": False,
+            "addon": True, "star_item": True, "source": "trade"}))
+        self.assertIsNone(profile.load(self.app.data.root))                  # Paris's is not touched
+
+    def test_no_save_delivery_keeps_the_file_only(self):
+        writes = []
+        self.app.saves.add_record = lambda *a, **k: writes.append(a)
+        out = self.app.trades._deliver(None, bytes(range(256)) * 2)
+        self.assertEqual(writes, [])
+        self.assertFalse(out["boxed"])
+        self.assertEqual(out["why"], "save.no_save")
+        self.assertTrue((self.app.data.received / out["saved"]).is_file())
+
+    def test_card_from_the_profile(self):
+        from creature_courier.trade import identity
+        self.req("POST", "/api/profile/set", {"owner_name": "Ana", "id32": 70000123, "gender": 1, "language": 2})
+        card = self.app.trades._card_for(None, capture=False)
+        self.assertEqual(identity.parse_card(card), (70000123, "Ana"))
+        self.app.trades._card_for(None, capture=True)
 
 
 if __name__ == "__main__":

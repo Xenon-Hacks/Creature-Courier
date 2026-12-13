@@ -33,7 +33,7 @@ from typing import Any, Callable
 
 log = logging.getLogger("checker")
 
-API_VERSION = 2  # must equal the checker's Ops.ApiVersion (checker repository)
+API_VERSION = 3  # must equal the checker's Ops.ApiVersion (checker repository)
 EXIT_MISSING_LIBRARY = 3
 DEFAULT_TIMEOUT = 60.0
 EXE_NAMES = ("cc-checker.exe", "cc-checker", "cc-checker.dll")

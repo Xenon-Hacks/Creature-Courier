@@ -67,11 +67,17 @@ class GeneratorApi(unittest.TestCase):
         self.assertEqual(r["balls"][0]["ball"], 4)
 
         body = {"save": 0, "species": 3, "encounter": 0, "genes": [31, 0, 31, 31, 31, 31], "plusminus": 15,
-                "efforts": [252, 0, 6, 252, 0, 0], "star": True, "gender": "f", "level": 16, "junk": "x"}
+                "efforts": [252, 0, 6, 252, 0, 0], "star": True, "gender": "f", "level": 16, "level_now": 40, "moves": [33, 53, 0, 0], "junk": "x"}
         st, g = self.req("POST", "/api/generator/generate", body)
         self.assertEqual(st, 200, g)
         self.assertEqual(g["details"]["genes"]["atk"], 0)
         self.assertNotIn("junk", g["request"])
+        self.assertEqual(g["request"]["level_now"], 40)
+        self.assertEqual(g["request"]["moves"], [33, 53, 0, 0])
+        st, mv = self.req("GET", "/api/generator/moves?save=0&species=3&encounter=0&level=5&level_now=40")
+        self.assertEqual(st, 200, mv)
+        self.assertEqual(mv["default"][:2], [33, 45])
+        self.assertEqual([m["taught"] for m in mv["moves"] if m["taught"]], ["05"])
         st, r = self.req("POST", "/api/generator/generate", body)
         self.assertEqual((st, r["error"]), (409, "save.pending"))
         st, r = self.req("GET", "/api/generator/pending")
@@ -119,10 +125,147 @@ class GeneratorApi(unittest.TestCase):
         st, r = self.req("POST", "/api/generator/generate", {"save": 0, "species": 3, "encounter": 0,
                                                               "plusminus": 24, "genes": [0, 31, 31, 31, 31, 31]})
         self.assertEqual((st, r["error"]), (422, "checker.cannot_match"))
+        st, r = self.req("POST", "/api/generator/generate", {"save": 0, "species": 3, "encounter": 1, "star": True})
+        self.assertEqual((st, r["error"]), (422, "checker.not_possible_star_never"))
         st, r = self.req("POST", "/api/generator/add", {"save": 0})
         self.assertEqual((st, r["error"]), (404, "save.no_such_entry"))
         st, r = self.req("POST", "/api/generator/discard", {})
         self.assertEqual(st, 404)
+
+    def test_without_a_save_it_works_from_the_player_profile(self):
+        from creature_courier import profile
+        self.app.myfiles._links.clear()
+        st, r = self.req("GET", "/api/generator/species")
+        self.assertEqual((st, r["error"]), (409, "save.no_player"))
+        st, r = self.req("POST", "/api/generator/generate", {"species": 3, "encounter": 0})
+        self.assertEqual((st, r["error"]), (409, "save.no_player"))
+        self.assertFalse(self.app.requirement_met("player"))
+
+        profile.save(self.app.data.root, {"owner_name": "ALEX", "id32": 123456789, "gender": 1, "language": 2,
+                                          "star_item": True, "source": "manual"})
+        self.assertTrue(self.app.requirement_met("player"))
+        sent = []
+        real = self.app.checker.get().call
+        self.app.checker.get().call = lambda op, **k: (sent.append((op, k)), real(op, **k))[1]
+        st, r = self.req("GET", "/api/generator/species")
+        self.assertEqual(st, 200, r)
+        st, r = self.req("GET", "/api/generator/encounters?species=3")
+        self.assertEqual(len(r["encounters"]), 2)
+        st, r = self.req("GET", "/api/generator/balls?species=3&encounter=0")
+        self.assertEqual(st, 200, r)
+        st, g = self.req("POST", "/api/generator/generate", {"species": 3, "encounter": 0})
+        self.assertEqual(st, 200, g)
+        self.assertEqual((g["save"], g["save_path"], g["profile"]), (None, None, True))
+        self.assertEqual(g["details"]["owner_name"], "ALEX")
+        # The checker got the four player details plus the switch, never a save.
+        for op, k in sent:
+            if op.startswith("gen_") or op == "generate":
+                self.assertNotIn("save", k)
+                self.assertEqual(k["profile"], {"owner_name": "ALEX", "id32": 123456789, "gender": 1,
+                                                "language": 2, "star_item": True})
+        st, r = self.req("GET", "/api/odds?generated=1")
+        self.assertEqual(st, 200, r)
+        self.assertIn("profile", sent[-1][1])
+        st, r = self.req("GET", "/api/generator/free_slot")
+        self.assertEqual((st, r["free"]), (200, None))
+        # Made for no save: it can only be traded, never added to boxes (even once a save is linked).
+        self.app.myfiles._links.append(Link("save", str(self.save), "Main"))
+        st, r = self.req("POST", "/api/generator/add", {"save": 0})
+        self.assertEqual((st, r["error"]), (409, "save.profile_entry"))
+        st, r = self.req("POST", "/api/generator/discard", {})
+        self.assertEqual(r["state"], "discarded")
+        # No save file was made anywhere in the data folder.
+        self.assertEqual([p.name for p in self.app.data.root.rglob("*") if p.is_file() and p.suffix in (".bin", ".sav", "")
+                          and p.parent == self.app.data.root], [])
+
+    def test_each_title_works_from_its_own_player_profile(self):
+        """Each title keeps its own player profile. With United Kingdom picked and no save, the
+        Generator uses that title's profile (never Paris's), names the title to the checker and
+        sends the add-on parts the profile can travel to; Paris's profile stays as it was."""
+        from creature_courier import profile
+        profile.save(self.app.data.root, {"owner_name": "ALEX", "id32": 123456789, "gender": 1, "language": 2})
+        self.req("POST", "/api/settings", {"title": "united-kingdom"})
+        sent = []
+        real = self.app.checker.get().call
+        self.app.checker.get().call = lambda op, **k: (sent.append((op, k)), real(op, **k))[1]
+        # No United Kingdom profile yet: the Paris one is not used for it.
+        st, r = self.req("GET", "/api/profile")
+        self.assertEqual((st, r["profile"], r["title"]), (200, None, "united-kingdom"))
+        for path in ("species", "encounters?species=3", "balls?species=3&encounter=0", "moves?species=3&encounter=0"):
+            st, r = self.req("GET", f"/api/generator/{path}")
+            self.assertEqual((st, r.get("error")), (409, "save.no_player"), path)
+        st, r = self.req("POST", "/api/generator/generate", {"species": 3, "encounter": 0})
+        self.assertEqual((st, r.get("error")), (409, "save.no_player"))
+        self.assertFalse(self.app.requirement_met("player"))
+        self.assertEqual([op for op, k in sent if "profile" in k], [])
+        # A United Kingdom profile, with the first add-on part only.
+        st, r = self.req("POST", "/api/profile/set", {"owner_name": "ROBIN", "id32": 0x0BADF00D, "gender": 0,
+                                                      "language": 2, "addon_1": True, "addon": True})
+        self.assertEqual(st, 200, r)
+        self.assertEqual((r["title"], r["profile"]["addon_1"], r["profile"]["addon_2"], r["profile"]["addon"]),
+                         ("united-kingdom", True, False, True))
+        self.assertTrue(self.app.requirement_met("player"))
+        for path in ("species", "encounters?species=3", "balls?species=3&encounter=0", "moves?species=3&encounter=0"):
+            st, r = self.req("GET", f"/api/generator/{path}")
+            self.assertEqual(st, 200, (path, r))
+        st, g = self.req("POST", "/api/generator/generate", {"species": 3, "encounter": 0})
+        self.assertEqual(st, 200, g)
+        self.assertEqual((g["title"], g["profile"], Path(g["file"]).suffix, g["details"]["owner_name"]),
+                         ("united-kingdom", True, ".uk8", "ROBIN"))
+        for op, k in sent:
+            if op.startswith("gen_") or op == "generate":
+                self.assertEqual(k["title"], "united-kingdom", op)
+                self.assertEqual(k["profile"], {"owner_name": "ROBIN", "id32": 0x0BADF00D, "gender": 0,
+                                                "language": 2, "star_item": False, "addon_parts": 1}, op)
+        # Its chance is worked out for this title's player (the ★ bonus item from that profile).
+        st, r = self.req("GET", "/api/odds?generated=1")
+        self.assertEqual(st, 200, r)
+        self.assertEqual(sent[-1][0], "odds")
+        self.assertEqual((sent[-1][1]["title"], sent[-1][1]["profile"]["owner_name"]), ("united-kingdom", "ROBIN"))
+        self.req("POST", "/api/generator/discard", {})
+        # Paris's profile was not touched, and back on Paris it is used as before (no title named).
+        self.assertEqual(profile.load(self.app.data.root)["owner_name"], "ALEX")
+        self.req("POST", "/api/settings", {"title": "paris"})
+        sent.clear()
+        st, r = self.req("GET", "/api/generator/species")
+        self.assertEqual(st, 200, r)
+        self.assertEqual(sent[-1][1]["profile"]["owner_name"], "ALEX")
+        self.assertNotIn("title", sent[-1][1])
+        self.assertNotIn("addon_parts", sent[-1][1]["profile"])
+        # Forgetting one title's profile leaves the other.
+        self.req("POST", "/api/settings", {"title": "united-kingdom"})
+        st, r = self.req("POST", "/api/profile/remove", {})
+        self.assertTrue(r["removed"])
+        self.assertIsNone(profile.load(self.app.data.root, "united-kingdom"))
+        self.assertEqual(profile.load(self.app.data.root)["owner_name"], "ALEX")
+
+    def test_a_result_is_kept_as_its_own_titles_kind_of_file(self):
+        uk = Path(self._d.name) / "uk.sav"
+        uk.write_bytes(b"UKSAVE" + b"\x00" * 58)
+        self.app.myfiles._links.append(Link("save", str(uk), "UK"))
+        st, g = self.req("POST", "/api/generator/generate", {"save": 0, "species": 3, "encounter": 0})
+        self.assertEqual((st, g["title"], Path(g["file"]).suffix), (200, "paris", ".pa9"), g)
+        self.req("POST", "/api/generator/discard", {})
+        self.req("POST", "/api/settings", {"title": "united-kingdom"})
+        st, g = self.req("POST", "/api/generator/generate", {"save": 1, "species": 3, "encounter": 0})
+        self.assertEqual((st, g["title"], Path(g["file"]).suffix), (200, "united-kingdom", ".uk8"), g)
+        self.assertTrue((self.app.generator.folder / g["file"]).is_file())
+        self.assertEqual(list(self.app.generator.folder.glob(f"{g['id']}.pa9")), [])
+        # Its text is made again as its own title's record, and it still goes into its save.
+        sent = []
+        real = self.app.checker.get().call
+        self.app.checker.get().call = lambda op, **k: (sent.append((op, k)), real(op, **k))[1]
+        entry = dict(g, wording=0)
+        self.app.generator._reworded(entry)
+        self.assertEqual([(op, k.get("title")) for op, k in sent], [("read_record", "united-kingdom"), ("check", "united-kingdom")])
+        st, r = self.req("POST", "/api/generator/add", {"save": 1})
+        self.assertEqual(st, 200, r)
+
+    def test_a_linked_save_still_wins_over_the_profile(self):
+        from creature_courier import profile
+        profile.save(self.app.data.root, {"owner_name": "ALEX", "id32": 1, "gender": 0, "language": 2})
+        st, g = self.req("POST", "/api/generator/generate", {"save": 0, "species": 3, "encounter": 0})
+        self.assertEqual((st, g["save"], g["profile"], g["details"]["owner_name"]), (200, 0, False, "Tester"))
 
 
 if __name__ == "__main__":

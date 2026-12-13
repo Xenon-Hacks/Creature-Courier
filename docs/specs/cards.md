@@ -56,6 +56,19 @@ back a summary.
 Rules for sending, applied from the checker's summary:
 - Gifts the game only gives through the online storage service are **never
   sent** (`cards.online_only`).
+- Cards of both titles are read (Paris and United Kingdom; the summary's
+  `for_title` says which). The Cards tab lists only the active title's cards.
+  A gift is made only for a save of the card's own title (`card_other_title`),
+  and a United Kingdom card limited to one version only for a save of that
+  version (`card_other_version`). With no save linked, a card is made for the
+  picked title's player profile (generator.md). Item, battle-point and clothing cards are listed but
+  give no creature (`card_not_creature`).
+- Met date: for a card whose event window the checker library knows, the gift
+  is dated the event's first day (`window_start`), as the library makes it
+  (maintainer decision 2026-12-09). When the window has a known end
+  (`window_end`) that is before the day the save began (`started` from
+  `open_save`), the card is still sent, but its details show a warning
+  (`cards.ended_before_save`) that explains why the date can stand out.
 - Held item: as the card defines it (design notes §7.5; this is the
   recommended default).
 - No ribbons on generated gifts. The gift must pass the checker before it is

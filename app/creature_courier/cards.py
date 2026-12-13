@@ -155,3 +155,16 @@ class CardStore:
     def page_summary(self) -> dict:
         """What the page gets: cards by number, never a file name."""
         return {"stored": [page_card(c) | {"size": c.size, "added_at": c.added_at} for c in self.stored()]}
+
+
+def known_window(title: str | None, card_id) -> dict | None:
+    """{start, end} of a card's event from shared/card-windows.json (public distribution records), for
+    cards whose window the checker library does not know; None when the file has no entry."""
+    p = shared_file("card-windows.json")
+    if p is None or not isinstance(card_id, int):
+        return None
+    try:
+        w = json.loads(p.read_text(encoding="utf-8")).get(title or "paris", {}).get(str(card_id))
+    except (OSError, ValueError, AttributeError):
+        return None
+    return w if isinstance(w, dict) and w.get("start") and w.get("end") else None

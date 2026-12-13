@@ -115,14 +115,20 @@ class ReportState:
 class Boxes:
     """Saves are addressed by their index in My files' save list, never by a path from the page."""
 
-    def __init__(self, service: CheckerService, save_paths: Callable[[], list[str]]):
+    def __init__(self, service: CheckerService, save_paths: Callable[[], list[str]],
+                 title: Callable[[], str] | None = None):
         self.service = service
         self._save_paths = save_paths
+        self._title = title                 # the title picked at the top left; None: any save goes
         self._open: dict[str, _Open] = {}
         self._lock = threading.Lock()
         self.report = ReportState()
         self._report_thread: threading.Thread | None = None
         self._report_checker: Checker | None = None
+
+    def title(self) -> str | None:
+        """The title picked at the top left, or None when any save goes."""
+        return self._title() if self._title is not None else None
 
     # ---- saves
     def path_for(self, index: int) -> Path:
@@ -141,7 +147,20 @@ class Boxes:
         return None
 
     def open(self, index: int) -> tuple[str, dict]:
-        """(checker handle, open_save info), reopening when the file changed on disk."""
+        """(checker handle, open_save info) of a save of the title picked at the top left. A save of
+        another title is never loaded for work: its boxes, Generator, trades and writes are refused."""
+        handle, info = self.open_any(index)
+        if self._title is not None and str(info.get("title") or "paris") != self._title():
+            raise CheckerError("other_title", "that save belongs to another title")
+        return handle, info
+
+    def guard(self, index: int) -> None:
+        """Refuse a save of another title before anything is done with it."""
+        self.open(index)
+
+    def open_any(self, index: int) -> tuple[str, dict]:
+        """(checker handle, open_save info) of any linked save, only to list it with its title.
+        Reopens when the file changed on disk."""
         path = self.path_for(index)
         try:
             st = path.stat()

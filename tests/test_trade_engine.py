@@ -325,5 +325,40 @@ class BaseRule(unittest.TestCase):
         self.assertEqual(tail[1].base, tail[0].sequence)
 
 
+class Capture(unittest.TestCase):
+    """A capture trade reads the creature the console commits, never commits ours, and cancels."""
+
+    def sim(self, valid=lambda r: True):
+        s = Sim(valid=valid)
+        s.e.capture = True
+        return s
+
+    def test_reads_the_commit_and_cancels_without_committing(self):
+        s = self.sim()
+        s.at(0.5, M.box_ready())
+        s.at(1.0, M.pick(0, THEIRS, browsing=True))
+        s.at(2.0, M.pick(0, THEIRS, browsing=False))
+        s.run_until(30)
+        self.assertEqual(s.e.outcome.kind, "captured")
+        self.assertEqual(s.e.outcome.received, THEIRS)
+        self.assertEqual([m.browsing for _, m in s.kinds(M.PICK)], [True])       # ours never committed
+        cancels = s.kinds(M.CANCEL)
+        self.assertEqual([(t, m.count, m.reason) for t, m in cancels], [(2.0, 1, M.CANCEL_FULL)])
+        self.assertEqual(s.kinds(M.CONFIRM) + s.kinds(M.AGREE) + s.kinds(M.STAGE), [])
+        self.assertIn("L_captured", s.lines())
+        self.assertLessEqual(s.t, 2.0 + E.STOP_WAIT_S + 0.05)
+
+    def test_damaged_record_is_refused_and_waits_for_another(self):
+        s = self.sim(valid=lambda r: r != OTHER)
+        s.at(0.5, M.box_ready())
+        s.at(1.0, M.pick(0, THEIRS, browsing=True))
+        s.at(2.0, M.pick(0, OTHER, browsing=False))
+        s.at(4.0, M.pick(1, THEIRS, browsing=False))
+        s.run_until(30)
+        self.assertEqual(s.e.outcome.kind, "captured")
+        self.assertEqual(s.e.outcome.received, THEIRS)
+        self.assertIn("L_refused", s.lines())
+
+
 if __name__ == "__main__":
     unittest.main()

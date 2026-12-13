@@ -61,13 +61,16 @@ p { margin: 6px 0; }
    buttons when the window is narrow, so the row never breaks. */
 .top { display: flex; align-items: center; gap: 16px; padding: 12px 20px; background: var(--panel); border-bottom: 1px solid var(--line); flex-wrap: nowrap; }
 .brand { flex: none; max-width: 92px; font-weight: 700; font-size: 17px; line-height: 1.2; color: var(--text); text-decoration: none; }
-.tabs { display: flex; gap: 6px; flex-wrap: nowrap; flex: none; }
+/* Title switcher on the left next to the name; the tabs and controls sit on the right. */
+.titlepick { flex: none; display: flex; }
+.titlepick select { font-weight: 600; min-width: 150px; }
+.tabs { display: flex; gap: 6px; flex-wrap: nowrap; flex: none; margin-left: auto; }
 .tab { flex: none; display: flex; align-items: center; justify-content: center; text-align: center; min-height: 38px; padding: 4px 12px;
   border-radius: 8px; color: var(--text); text-decoration: none; border: 1px solid var(--line); line-height: 1.2; }
 .tab:hover { border-color: var(--accent); }
 .tab.on { background: var(--accent); border-color: var(--accent); color: var(--accent-text); font-weight: 600; }
 .busy-text { color: var(--warn); white-space: nowrap; }
-.topctl { margin-left: auto; flex: 1 1 auto; justify-content: flex-end; display: flex; gap: 8px; align-items: center; flex-wrap: nowrap; min-width: 0; }
+.topctl { flex: 0 1 auto; justify-content: flex-end; display: flex; gap: 8px; align-items: center; flex-wrap: nowrap; min-width: 0; }
 .topctl > * { flex: none; }
 .topctl > .save-pick { flex: 0 1 auto; }
 .topctl > .btn, .topctl > button, .topctl .more > summary { display: flex; align-items: center; justify-content: center; text-align: center;
@@ -87,8 +90,9 @@ p { margin: 6px 0; }
   .save-pick > span { font-size: 12px; }
   .save-pick select { max-width: 190px; font-size: 13px; padding: 6px; }
   .topctl > select { font-size: 13px; max-width: 88px; padding: 6px; }
+  .titlepick select { font-size: 13px; padding: 6px; min-width: 0; }
 }
-@media (max-width: 900px) { .top { flex-wrap: wrap; } .topctl { flex-basis: 100%; } }
+@media (max-width: 1200px) { .top { flex-wrap: wrap; } .topctl { flex-basis: 100%; justify-content: flex-end; } }
 .more { position: relative; }
 .more summary { list-style: none; }
 .more summary::-webkit-details-marker { display: none; }
@@ -138,6 +142,8 @@ aside.side .list { overflow-y: auto; flex: 1; min-height: 60px; margin: 0 -10px;
 .tiles.fields { grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); }
 .tile, .field { display: flex; flex-direction: column; background: var(--panel-2); border-radius: 10px; padding: 8px 12px; min-width: 0; }
 .tile.wide, .field.wide { grid-column: span 2; }
+.move-picks { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
+.move-picks select { width: 100%; }
 .tile-label { font-size: 12px; color: var(--muted); }
 .tile-value { font-weight: 600; }
 .tile-sub { font-size: 12px; color: var(--muted); }

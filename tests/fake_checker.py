@@ -15,7 +15,7 @@ from pathlib import Path
 import threading
 import time
 
-API = int(sys.argv[sys.argv.index("--api") + 1]) if "--api" in sys.argv else 2
+API = int(sys.argv[sys.argv.index("--api") + 1]) if "--api" in sys.argv else 3
 cancelled = threading.Event()
 
 
@@ -147,9 +147,14 @@ def save_op(req, i):
         h = f"s{COUNTER[0]}"
         SAVES[h] = {"path": os.path.abspath(req["path"]), "over": _load(req["path"])}
         with open(req["path"], "rb") as f:
-            digest = hashlib.sha256(f.read()).hexdigest()
-        return {"save": h, "game": "test", "generation": 9, "owner_name": "Tester", "owner_id": 12345, "owner_sid": 54321, "id32": 0x0102D431,
-                "language": "en", "boxes": BOXES, "slots_per_box": SLOTS, "party_count": 2, "addon": False,
+            raw = f.read()
+        digest = hashlib.sha256(raw).hexdigest()
+        # A file starting with "UKSAVE" stands in for a save of the second title.
+        uk = raw.startswith(b"UKSAVE")
+        SAVES[h]["kind"] = ".uk8" if uk else ".pa9"     # each title has its own kind of record file
+        return {"save": h, "title": "united-kingdom" if uk else "paris",
+                "can": {"generator": True, "cards": True, "odds": True}, "generation": 9, "owner_name": "Tester", "owner_id": 12345, "owner_sid": 54321, "id32": 0x0102D431,
+                "language": "en", "boxes": BOXES, "slots_per_box": SLOTS, "party_count": 2, "addon": False, "started": "2026-11-20",
                 "box_names": [f"Box {b + 1}" for b in range(BOXES)], "sha256": digest,
                 "boxes_unlocked": BOXES, "current_box": 0, "wallpapers": list(range(BOXES))}
     if op == "strings":
@@ -161,11 +166,24 @@ def save_op(req, i):
         party = (hashlib.sha256(req["data_b64"].encode()).digest() * 11)[:344]
         return {"encrypted_party_b64": base64.b64encode(party).decode(), "decrypted_b64": _b64(rec),
                 "checksum_ok": True, "encryption_constant": 1, "file_name": f"{_rec_summary(rec)['species']:04d}-test.pa9"}
+    if op == "record_owner":
+        rec = _decode(req["data_b64"])
+        owner = rec.get("owner") or {"owner_name": "Tester", "id32": 0x0102D431, "gender": 1, "language": 2}
+        # caught_in: the game it was caught in (the record says, else the title it is read as)
+        return {"current_handler": 0, "caught_in": req.get("title") or "paris", **owner, "checksum_ok": True}
+    if op == "placeholder_offer":
+        if not isinstance(req.get("owner_name"), str) or not isinstance(req.get("id32"), int):
+            raise KeyError("bad_request")
+        rec = {"from": [0, 1]}
+        party = (hashlib.sha256(b"placeholder").digest() * 11)[:344]
+        return {"encrypted_party_b64": base64.b64encode(party).decode(), "decrypted_b64": _b64(rec),
+                "checksum_ok": True, "encryption_constant": 1, "file_name": "0025-placeholder.pa9"}
     if op == "make_gift":
         raw = base64.b64decode(req["data_b64"])
         if len(raw) < 8:
             raise KeyError("bad_card")
-        return {"data_b64": _b64({"from": [0, 1]}), "card_id": len(raw)}
+        kind = SAVES.get(req.get("save"), {}).get("kind", ".uk8" if req.get("title") == "united-kingdom" else ".pa9")
+        return {"data_b64": _b64({"from": [0, 1]}), "card_id": len(raw), "file_name": f"0025-gift{kind}"}
     if op in ("read_record", "check") and "data_b64" in req:
         rec = _decode(req["data_b64"])
         if op == "check":
@@ -183,9 +201,21 @@ def save_op(req, i):
         changed = [{"box": b, "slot": s} for b in range(BOXES) for s in range(SLOTS)
                    if _cell(req["a"], b, s) != _cell(req["b"], b, s)]
         return {"same_player": True, "changed": changed}
-    h = req.get("save")
-    if h not in SAVES:
-        raise KeyError("no_such_save")
+    prof = req.get("profile")
+    if isinstance(prof, dict) and op in PROFILE_OPS:
+        # API 3: the player's details instead of a save (the player profile); no save is opened.
+        if not (isinstance(prof.get("owner_name"), str) and 1 <= len(prof["owner_name"]) <= 12
+                and isinstance(prof.get("id32"), int) and 0 <= prof["id32"] <= 0xFFFFFFFF
+                and prof.get("gender") in (0, 1) and prof.get("language") in range(1, 12)):
+            raise KeyError("bad_request")
+        # A United Kingdom profile also says which add-on parts the player can travel to.
+        if req.get("title") == "united-kingdom" and prof.get("addon_parts") not in (0, 1, 2, 3):
+            raise KeyError("bad_request")
+        h = None
+    else:
+        h = req.get("save")
+        if h not in SAVES:
+            raise KeyError("no_such_save")
     if op == "close_save":
         SAVES.pop(h, None)
         return {}
@@ -296,22 +326,32 @@ def save_op(req, i):
              "fixed_plusminus": None, "star_rolls": 1, "star_rolls_item": 3}]}
     if op == "gen_balls":
         return {"balls": [{"ball": 4, "name": "TB"}, {"ball": 3, "name": "BB"}]}
+    if op == "gen_moves":
+        return {"default": [33, 45, 0, 0], "moves": [{"move": 33, "taught": None, "record": None},
+                                                     {"move": 45, "taught": None, "record": None},
+                                                     {"move": 53, "taught": "05", "record": None},
+                                                     {"move": 89, "taught": None, "record": "12"}]}
     if op == "generate":
         if int(req.get("encounter", -1)) not in (0, 1):
             raise KeyError("bad_request")
         if req.get("plusminus") == 24 and (req.get("genes") or [-1])[0] == 0:
             raise KeyError("cannot_match")
+        if req.get("star") is True and int(req.get("encounter", -1)) == 1:
+            raise KeyError("not_possible_star_never")
         COUNTER[0] += 1
         rec = {"from": [0, 1], "gen": COUNTER[0]}
         d = _rec_summary(rec)
         genes = [v if v >= 0 else 10 for v in (req.get("genes") or [-1] * 6)]
         d.update({"plusminus": req.get("plusminus", 3), "plusminus_name": f"Plusminus {req.get('plusminus', 3)}", "ability_name": "Ability #47",
-                  "owner_name": "Tester", "owner_id": 12345,
+                  "owner_name": prof["owner_name"] if h is None else "Tester",
+                  "owner_id": prof["id32"] % 1_000_000 if h is None else 12345,
                   "genes": dict(zip(("hp", "atk", "def", "spa", "spd", "spe"), genes)),
                   "efforts": dict(zip(("hp", "atk", "def", "spa", "spd", "spe"), req.get("efforts") or [0] * 6)),
                   "stats": {k: 50 for k in ("hp", "atk", "def", "spa", "spd", "spe")},
                   "moves": [{"id": 1, "name": "Tackle"}], "checksum_ok": True})
-        return {"data_b64": _b64(rec), "details": d, "legality": _legality(0, 1), "method": "solver", "ms": 3}
+        kind = (".uk8" if req.get("title") == "united-kingdom" else ".pa9") if h is None else SAVES[h].get("kind", ".pa9")
+        return {"data_b64": _b64(rec), "details": d, "legality": _legality(0, 1), "method": "solver", "ms": 3,
+                "file_name": f"0003-made{kind}"}
     if op == "check_all":
         cells = [(b, s) for b in range(BOXES) for s in range(SLOTS) if _cell(h, b, s)]
         entries, summ = [], {"passed": 0, "warnings": 0, "refused": 0}
@@ -333,16 +373,18 @@ def save_op(req, i):
     raise KeyError("unknown_op")
 
 
+PROFILE_OPS = {"gen_species", "gen_encounters", "gen_balls", "gen_moves", "generate", "odds", "make_gift"}
 SAVE_OPS = {"set_language", "open_save", "close_save", "list_box", "list_party", "get_slot", "check", "check_all",
             "export_slot", "take_slot", "put_slot", "write_save", "diff_saves", "set_fault", "read_record",
-            "strings", "gen_species", "gen_encounters", "odds", "self_test", "gen_balls", "generate", "trade_record", "make_gift"}
+            "strings", "gen_species", "gen_encounters", "odds", "self_test", "gen_balls", "gen_moves", "generate", "trade_record", "make_gift",
+            "record_owner", "placeholder_offer"}
 
 
 def read_card(req):
     raw = base64.b64decode(req["data_b64"])
     if len(raw) < 8:
         raise KeyError("bad_card")
-    return {"card_id": len(raw), "title": "Test gift", "kind": "creature", "builtin": not raw.startswith(b"UNKNOWN"), "species": raw[0] or 25,
+    return {"card_id": len(raw), "for_title": "paris", "title": "Test gift", "kind": "creature", "builtin": not raw.startswith(b"UNKNOWN"), "species": raw[0] or 25,
             "form": 0, "level": 50, "owner_name": "EVENT", "owner_id": 1, "gender": None, "plusminus_name": None, "ability": "Any12",
             "ball_name": "TB", "giant": False, "star": "random", "gene_rule": "flawless", "flawless": 3,
             "genes": [None] * 6, "efforts": [0] * 6, "moves": []}

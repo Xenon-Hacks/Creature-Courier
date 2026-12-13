@@ -69,6 +69,7 @@ stick tool adds:
 /README.txt                       what this drive is; "do not share its contents"
 /files/keys/<name>                the user's keys file           } linked in /myfiles.json
 /files/program/<name>             the user's program file        } with /data/... paths, the
+/files/program-united-kingdom/<name>  the second title's program file (kind executable-united-kingdom)
 /files/saves/<folder>/<name>      each save in its own folder    } same format as My files
 /files/music/<name>               optional background music      } on a PC
 /keys/localnet.json                    the pasted wireless values (copied from the app on this PC)

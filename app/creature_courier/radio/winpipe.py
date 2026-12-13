@@ -23,6 +23,7 @@ import re
 import logging
 import sys
 import threading
+import time
 from typing import Any, BinaryIO, Callable
 
 from . import pipeproto
@@ -242,7 +243,26 @@ class PipeRadio(Radio):
         self._features: set[str] = set()
 
     # --- connection -----------------------------------------------------------------
+    def _wait_ended(self, seconds: float = 10.0) -> None:
+        """After the helper hands the card back it ends (one kernel per process). Until its pipe has
+        closed, nothing may be sent to it: a call would reach the ending helper, not a new one.
+        Waits for the end; drops our side if it takes too long."""
+        deadline = time.monotonic() + seconds
+        while self._card_back and self._stream is not None and time.monotonic() < deadline:
+            time.sleep(0.1)
+        if self._card_back and self._stream is not None:
+            log.info("radio helper still open after handing the card back; closing our side")
+            with self._lock:
+                s, self._stream = self._stream, None
+            try:
+                s.close()
+            except OSError:
+                pass
+            self._fail_pending("pipe closed")
+
     def _ensure(self) -> BinaryIO:
+        if self._card_back and self._stream is not None:
+            self._wait_ended()
         with self._lock:
             if self._stream is None:
                 try:
@@ -430,6 +450,9 @@ class PipeRadio(Radio):
         self._call("set_ipv4", ipv4=str(ipv4), prefix_len=int(prefix_len))
 
     def status(self) -> dict:
+        if self._card_back and self._stream is not None:
+            # Ending after a hand-back: say "no helper" once it is gone, so a new one is started.
+            self._wait_ended()
         if self._stream is None:
             try:
                 self._ensure()

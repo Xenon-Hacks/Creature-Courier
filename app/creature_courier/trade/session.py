@@ -54,6 +54,7 @@ class Session:
     on_trade: Callable[[bytes, float], None] = lambda payload, now: None
     log: Callable[[str], None] = lambda text: None
     port: int = wire.PORT
+    app_version: int = APP_COMM_VERSION   # the title's app communication version (join request)
 
     state: str = "listen"            # listen, joining, joined, partner, ended
     end_reason: str = ""
@@ -103,7 +104,7 @@ class Session:
         out = bytearray([0, len(PROTOCOLS)])
         for pid, ver in PROTOCOLS:
             out += bytes([pid, ver])
-        out += struct.pack(">HIQH", APP_COMM_VERSION, self._random, self.our_const, self.our_var)
+        out += struct.pack(">HIQH", self.app_version, self._random, self.our_const, self.our_var)
         out += b"\x00\x00" + b"\x06" + bytes(31)
         out += struct.pack(">QH", self.host_const or 0, self.host_var or 0)
         out += b"\x01\x01" + b"\x00" + self.our_ip + struct.pack(">H", self.port)

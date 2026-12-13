@@ -122,6 +122,27 @@ def packet_verifier(raw_packet: bytes, sender_ipv4: bytes, ssid: bytes) -> Calla
     return verify
 
 
+def packet_verifier_v8(raw_packet: bytes, session_id: bytes, seed32: int,
+                       sender_mac: bytes) -> Callable[[bytes], bool]:
+    """verify(candidate game key): True when the candidate opens one older-session (version 0x84)
+    packet received from the user's own console (its full 16-byte AES-GCM tag matches). Here the
+    session key is ECB(game key, xorshift128 of the room's seed) and the nonce comes from the
+    session id and the sending station's MAC, not the SSID (see docs/specs/key-extraction.md)."""
+    from ..trade import aes, wire                       # noqa: PLC0415 - avoid a cycle at import
+    if (len(raw_packet) < wire.HEADER_SIZE_V8 + 16 or raw_packet[:4] != wire.MAGIC
+            or raw_packet[4] != wire.VERSION_ENCRYPTED_V8):
+        raise ValueError("not an older-session (0x84) packet")
+    if len(session_id) != 4 or len(sender_mac) != 6:
+        raise ValueError("session id must be 4 bytes and the MAC 6 bytes")
+    nonce = wire.gcm_nonce_v8(session_id, sender_mac, raw_packet[5], raw_packet[0x08:0x10])
+    tag = raw_packet[wire.TAG_OFF_V8:wire.TAG_OFF_V8 + wire.TAG_LEN_V8]
+    ciphertext = raw_packet[wire.HEADER_SIZE_V8:]
+
+    def verify(candidate: bytes) -> bool:
+        return aes.gcm_tag_matches(aes.session_key_v8(candidate, seed32), nonce, ciphertext, tag)
+    return verify
+
+
 def prove(cands: Iterable[bytes], verify: Callable[[bytes], bool],
           progress: Callable[[int], None] | None = None) -> bytes | None:
     for n, c in enumerate(cands, 1):

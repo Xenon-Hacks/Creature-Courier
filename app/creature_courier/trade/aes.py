@@ -237,3 +237,34 @@ def session_key(game_key: bytes, ssid: bytes) -> bytes:
     if len(ssid) != 16:
         raise ValueError("SSID must be 16 bytes")
     return AES128(game_key).encrypt_block(ssid)
+
+
+def _xorshift128_state(seed32: int) -> list[int]:
+    """Seed four 32-bit words from one seed, the way the older session library does
+    (each word from the previous: ((p ^ (p >> 30)) * 0x6C078965 + i) mod 2^32)."""
+    s = seed32 & 0xFFFFFFFF
+    state = []
+    p = s
+    for i in range(1, 5):
+        p = ((p ^ (p >> 30)) * 0x6C078965 + i) & 0xFFFFFFFF
+        state.append(p)
+    return state
+
+
+def _xorshift128_words(seed32: int, count: int) -> list[int]:
+    x, y, z, w = _xorshift128_state(seed32)
+    out = []
+    for _ in range(count):
+        t = (x ^ ((x << 11) & 0xFFFFFFFF)) & 0xFFFFFFFF
+        x, y, z = y, z, w
+        w = (w ^ (w >> 19) ^ t ^ (t >> 8)) & 0xFFFFFFFF
+        out.append(w)
+    return out
+
+
+def session_key_v8(game_key: bytes, seed32: int) -> bytes:
+    """The older session's room key: AES-128-ECB(game key, 16 bytes = four little-endian words
+    drawn from the seed's xorshift128). The seed is the u32 at the session info's offset 0x0C."""
+    words = _xorshift128_words(seed32, 4)
+    plaintext = b"".join(w.to_bytes(4, "little") for w in words)
+    return AES128(game_key).encrypt_block(plaintext)

@@ -135,6 +135,24 @@ class GameSecrets:
             self.cache.put(self.build_id, GAME_KEY, found)
         return found
 
+    def game_key_v8(self, raw_packet: bytes, session_id: bytes, seed32: int, sender_mac: bytes,
+                    progress: Callable[[int, int], None] | None = None) -> bytes | None:
+        """The game key for the older session version (0x84), proved against one captured packet
+        exactly as game_key() is, but with that version's key recipe and nonce. The candidate list
+        (the key-shaped runs in the user's own file) is the same, so warm() is shared."""
+        verify = keysearch.packet_verifier_v8(raw_packet, session_id, seed32, sender_mac)
+        cached = self.cache.get(self.build_id, GAME_KEY)
+        if cached is not None and verify(cached):
+            return cached
+        self.warm()
+        with self._lock:
+            cands = list(self._key_cands or [])
+        total = len(cands)
+        found = keysearch.prove(cands, verify, (lambda n: progress(n, total)) if progress else None)
+        if found is not None:
+            self.cache.put(self.build_id, GAME_KEY, found)
+        return found
+
 
 def build_id_of(executable: Path) -> str | None:
     """The build id from the file's header alone (no segments read)."""

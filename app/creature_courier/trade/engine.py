@@ -51,7 +51,7 @@ class Check(Protocol):
 
 @dataclass
 class Outcome:
-    kind: str                       # "done", "stopped", "gone", "limit", "stalled"
+    kind: str                       # "done", "stopped", "gone", "limit", "stalled", "captured"
     received: bytes | None = None   # the host's committed record, when the trade finished
     unconfirmed: bytes | None = None  # the host's record when the trade broke off while being carried out
 
@@ -60,7 +60,8 @@ class TradeEngine:
     def __init__(self, offer: bytes, start_check: Callable[[bytes], Check],
                  log: Callable[..., None] = lambda *a: None,
                  pending: Callable[[], int] = lambda: 0,
-                 valid_record: Callable[[bytes], bool] = lambda r: True):
+                 valid_record: Callable[[bytes], bool] = lambda r: True,
+                 capture: bool = False):
         if len(offer) != M.RECORD_SIZE:
             raise ValueError("offer must be a 344-byte encrypted record")
         self.offer = offer
@@ -68,6 +69,10 @@ class TradeEngine:
         self._log = log
         self._pending = pending
         self._valid = valid_record
+        # A capture trade only reads the creature the console commits, then cancels: we never
+        # commit our own offer, so nothing can change hands.
+        self.capture = capture
+        self._captured: bytes | None = None
 
         self.step = 3
         self.outcome: Outcome | None = None
@@ -161,7 +166,7 @@ class TradeEngine:
         if self._leave_at is not None:
             # the first tick hands the cancel over; after that wait for it to be acknowledged
             if self._leave_flushed and (now >= self._leave_at or self._pending() == 0):
-                self.outcome = Outcome("stopped")
+                self.outcome = Outcome("captured", self._captured) if self._captured is not None else Outcome("stopped")
             self._leave_flushed = True
             return
         if self._done_at is not None:
@@ -216,6 +221,9 @@ class TradeEngine:
         if msg.record == self._their_record or msg.record == self.offer:
             return              # a resend of the same commit, or our own record echoed back
         self._forget_round()
+        if self.capture:
+            self._on_capture(msg.record, now)
+            return
         self._their_record = msg.record
         self._committed_at = now
         # A traded-back creature may share our encryption constant: only a byte-identical copy
@@ -225,6 +233,17 @@ class TradeEngine:
         self._offered = True
         self._send(M.pick(self.counter, self.offer, browsing=False))
         self._set_step(STEP_PICKED, "L_picked")
+
+    def _on_capture(self, record: bytes, now: float) -> None:
+        if not self._valid(record):
+            self._refuse("damaged record")
+            return
+        self._captured = record
+        self._set_step(STEP_PICKED, "L_captured")
+        self.counter = min(self.counter + 1, 0x7F)
+        self._send(M.cancel(self.counter, M.CANCEL_FULL))
+        self._log("L_capture_cancel")
+        self._leave_at = now + STOP_WAIT_S
 
     def _agree(self, now: float) -> None:
         if self._they_agreed and self._we_agreed:

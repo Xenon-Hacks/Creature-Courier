@@ -13,7 +13,10 @@ and id in each title): Paris in <data>/profile.json, United Kingdom in
 <data>/profile-united-kingdom.json.
 
 Paris has one add-on switch ("addon"). United Kingdom has two add-on parts ("addon_1" and
-"addon_2", the travel pass to each); "addon" is then true when either is.
+"addon_2", the travel pass to each); "addon" is then true when either is. The two Honshu titles
+(<data>/profile-honshu-konoha.json, profile-honshu-rekka.json) have no add-on: their game takes
+a name of up to 7 letters and is English only. A Honshu capture trade reads no creature: the
+console's game sends its own player record first (name, both halves of the id, gender).
 
 This is NOT a save and never becomes one: no save is made, read or rebuilt from it. The
 details come from a creature the user caught themselves and traded to the app (a capture
@@ -26,11 +29,15 @@ import os
 from pathlib import Path
 
 FILE = "profile.json"
-FILES = {"paris": FILE, "united-kingdom": "profile-united-kingdom.json"}
+FILES = {"paris": FILE, "united-kingdom": "profile-united-kingdom.json",
+         "honshu-konoha": "profile-honshu-konoha.json", "honshu-rekka": "profile-honshu-rekka.json"}
 TITLES = tuple(FILES)
+HONSHU = ("honshu-konoha", "honshu-rekka")
 SOURCES = ("trade", "manual")
 MAX_NAME = 12                 # characters the game lets a player use for their name
+MAX_NAME_HONSHU = 7
 LANGUAGES = range(1, 12)      # the checker library's language numbers (1..11, 6 unused)
+ENGLISH = 2
 
 
 class ProfileError(ValueError):
@@ -51,7 +58,8 @@ def clean(d: dict, title: str = "paris") -> dict:
     if not isinstance(d, dict):
         raise ProfileError("profile.bad_request")
     name = d.get("owner_name")
-    if not isinstance(name, str) or not 1 <= len(name) <= MAX_NAME or any(ord(c) < 0x20 for c in name) \
+    most = MAX_NAME_HONSHU if title in HONSHU else MAX_NAME
+    if not isinstance(name, str) or not 1 <= len(name) <= most or any(ord(c) < 0x20 for c in name) \
             or name != name.strip():
         raise ProfileError("profile.bad_name")
     id32 = d.get("id32")
@@ -61,7 +69,8 @@ def clean(d: dict, title: str = "paris") -> dict:
     if gender not in (0, 1) or isinstance(gender, bool):
         raise ProfileError("profile.bad_gender")
     lang = d.get("language")
-    if not isinstance(lang, int) or isinstance(lang, bool) or lang not in LANGUAGES or lang == 6:
+    if not isinstance(lang, int) or isinstance(lang, bool) or lang not in LANGUAGES or lang == 6 \
+            or (title in HONSHU and lang != ENGLISH):
         raise ProfileError("profile.bad_language")
     source = d.get("source", "manual")
     if source not in SOURCES:
@@ -70,9 +79,12 @@ def clean(d: dict, title: str = "paris") -> dict:
     if title == "united-kingdom":
         a1, a2 = d.get("addon_1") is True, d.get("addon_2") is True
         out |= {"addon_1": a1, "addon_2": a2, "addon": a1 or a2}
+    elif title in HONSHU:
+        out["addon"] = False
     else:
         out["addon"] = d.get("addon") is True
-    return out | {"star_item": d.get("star_item") is True, "source": source}
+    # The Honshu titles have no item that raises ★ odds.
+    return out | {"star_item": d.get("star_item") is True and title not in HONSHU, "source": source}
 
 
 def addon_parts(p: dict) -> int:

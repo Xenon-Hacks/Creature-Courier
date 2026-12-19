@@ -22,11 +22,21 @@ class Title:
     year: int
     executable: str        # the My files kind of this title's game file
     version: str           # the game version trading supports
+    trade: bool = True     # trading works with this title
+    profile: bool = True   # a player profile can stand in for a save
+    paste_passphrase: bool = False  # the room passphrase is not a plain string in the file: the user pastes it
+    record_size: int = 344 # bytes of one creature record in the form a trade carries
 
 
 TITLES: dict[str, Title] = {
     "paris": Title("paris", 2025, "executable", "2.0.2"),
     "united-kingdom": Title("united-kingdom", 2019, "executable-united-kingdom", "1.3.2"),
+    # The two Honshu titles share one kind of save, which does not say which of the two it is
+    # from (My files asks). A player profile stands in for a save, but the creatures a save gets
+    # once only need the save. The room passphrase is read from the game file; the paste box
+    # stays for a file it is not found in.
+    "honshu-konoha": Title("honshu-konoha", 2025, "executable-honshu-konoha", "1.0.0", paste_passphrase=True, record_size=100),
+    "honshu-rekka": Title("honshu-rekka", 2025, "executable-honshu-rekka", "1.0.0", paste_passphrase=True, record_size=100),
 }
 DEFAULT = "paris"
 EXECUTABLES = tuple(t.executable for t in TITLES.values())
@@ -37,5 +47,12 @@ def get(title: object) -> Title:
     return TITLES.get(title, TITLES[DEFAULT]) if isinstance(title, str) else TITLES[DEFAULT]
 
 
+def by_executable(kind: object) -> Title | None:
+    """The title whose game file is this My files kind, if any."""
+    return next((t for t in TITLES.values() if t.executable == kind), None)
+
+
 def listing() -> list[dict]:
-    return [{"id": t.id, "year": t.year, "executable": t.executable, "version": t.version} for t in TITLES.values()]
+    return [{"id": t.id, "year": t.year, "executable": t.executable, "version": t.version,
+             "trade": t.trade, "profile": t.profile, "paste_passphrase": t.paste_passphrase}
+            for t in TITLES.values()]

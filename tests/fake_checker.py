@@ -53,6 +53,9 @@ def _legality(box, slot):
     if (box, slot) == (1, 2):
         return {"result": "warn", "lines": [{"severity": "fishy", "check": "efforts", "message": "Unusual efforts"}],
                 "report": "Fishy: Unusual efforts"}
+    if (box, slot) == (0, 0):        # a title with a second check: its result rides in the legality answer
+        return {"result": "pass", "lines": [], "report": "Legal!",
+                "own": {"result": "pass", "bytes": 80, "differences": [], "not_compared": [], "order": "ordinary"}}
     return {"result": "pass", "lines": [], "report": "Legal!"}
 
 
@@ -151,9 +154,17 @@ def save_op(req, i):
         digest = hashlib.sha256(raw).hexdigest()
         # A file starting with "UKSAVE" stands in for a save of the second title.
         uk = raw.startswith(b"UKSAVE")
-        SAVES[h]["kind"] = ".uk8" if uk else ".pa9"     # each title has its own kind of record file
-        return {"save": h, "title": "united-kingdom" if uk else "paris",
-                "can": {"generator": True, "cards": True, "odds": True}, "generation": 9, "owner_name": "Tester", "owner_id": 12345, "owner_sid": 54321, "id32": 0x0102D431,
+        # One starting with "HONSAVE" is a save of the two Honshu titles' shared kind: Rekka's when
+        # the caller says so or the next letter is "R", Konoha's otherwise; "?" = nothing to go by.
+        old = raw.startswith(b"HONSAVE")
+        said = req.get("title") if req.get("title") in ("honshu-konoha", "honshu-rekka") else None
+        hon = said or ("honshu-rekka" if raw[7:8] == b"R" else "honshu-konoha")
+        SAVES[h]["kind"] = ".uk8" if uk else ".hn3" if old else ".pa9"     # each title has its own kind of record file
+        return {"save": h, "title": "united-kingdom" if uk else hon if old else "paris",
+                "title_choices": ["honshu-konoha", "honshu-rekka"] if old else None,
+                "title_sure": not (old and said is None and raw[7:8] == b"?"),
+                "can": {k: not old for k in ("generator", "cards", "odds")}, "generation": 9, "owner_name": "Tester", "owner_id": 12345, "owner_sid": 54321, "id32": 0x0102D431,
+                "gender": 1, "owner_name_raw_b64": base64.b64encode(b"\xce\xd9\xe7\xe8\xd9\xe6\xff\x00").decode() if old else None,
                 "language": "en", "boxes": BOXES, "slots_per_box": SLOTS, "party_count": 2, "addon": False, "started": "2026-11-20",
                 "box_names": [f"Box {b + 1}" for b in range(BOXES)], "sha256": digest,
                 "boxes_unlocked": BOXES, "current_box": 0, "wallpapers": list(range(BOXES))}
@@ -163,7 +174,9 @@ def save_op(req, i):
         return {"plusminus": [f"Plusminus {n}" for n in range(25)]}
     if op == "trade_record":
         rec = _decode(req["data_b64"])
-        party = (hashlib.sha256(req["data_b64"].encode()).digest() * 11)[:344]
+        # each title's trade carries its own size of record: the two Honshu titles' is 100 bytes
+        honshu = str(req.get("title") or "").startswith("honshu-")
+        party = (hashlib.sha256(req["data_b64"].encode()).digest() * 11)[:100 if honshu else 344]
         return {"encrypted_party_b64": base64.b64encode(party).decode(), "decrypted_b64": _b64(rec),
                 "checksum_ok": True, "encryption_constant": 1, "file_name": f"{_rec_summary(rec)['species']:04d}-test.pa9"}
     if op == "record_owner":
@@ -171,11 +184,17 @@ def save_op(req, i):
         owner = rec.get("owner") or {"owner_name": "Tester", "id32": 0x0102D431, "gender": 1, "language": 2}
         # caught_in: the game it was caught in (the record says, else the title it is read as)
         return {"current_handler": 0, "caught_in": req.get("title") or "paris", **owner, "checksum_ok": True}
+    if op == "game_name":
+        if not str(req.get("title") or "").startswith("honshu-"):
+            raise KeyError("not_for_title")
+        raw = base64.b64decode(req["raw_b64"])
+        return {"name": "".join(chr(65 + b - 0xBB) if 0xBB <= b < 0xBB + 26 else "?" for b in raw.split(b"\xff")[0])}
     if op == "placeholder_offer":
         if not isinstance(req.get("owner_name"), str) or not isinstance(req.get("id32"), int):
             raise KeyError("bad_request")
         rec = {"from": [0, 1]}
-        party = (hashlib.sha256(b"placeholder").digest() * 11)[:344]
+        honshu = str(req.get("title") or "").startswith("honshu-")
+        party = (hashlib.sha256(b"placeholder").digest() * 11)[:100 if honshu else 344]
         return {"encrypted_party_b64": base64.b64encode(party).decode(), "decrypted_b64": _b64(rec),
                 "checksum_ok": True, "encryption_constant": 1, "file_name": "0025-placeholder.pa9"}
     if op == "make_gift":
@@ -193,7 +212,7 @@ def save_op(req, i):
                   "genes": {k: 31 for k in ("hp", "atk", "def", "spa", "spd", "spe")},
                   "efforts": {k: 0 for k in ("hp", "atk", "def", "spa", "spd", "spe")},
                   "stats": {k: 50 for k in ("hp", "atk", "def", "spa", "spd", "spe")},
-                  "moves": [{"id": 1, "name": "Tackle"}], "checksum_ok": True})
+                  "moves": [{"id": 1, "name": "Move #1"}], "checksum_ok": True})
         return d
     if op == "diff_saves":
         if req.get("a") not in SAVES or req.get("b") not in SAVES:
@@ -246,7 +265,7 @@ def save_op(req, i):
                   "owner_id": 12345, "owner_sid": 54321, "genes": {"hp": 31, "atk": 0, "def": 31, "spa": 31, "spd": 31, "spe": 31},
                   "efforts": {"hp": 252, "atk": 0, "def": 4, "spa": 0, "spd": 252, "spe": 0},
                   "stats": {"hp": 150, "atk": 60, "def": 90, "spa": 80, "spd": 120, "spe": 70},
-                  "gene_total": 155, "effort_total": 508, "moves": [{"id": 1, "name": "Tackle"}], "checksum_ok": True})
+                  "gene_total": 155, "effort_total": 508, "moves": [{"id": 1, "name": "Move #1"}], "checksum_ok": True})
         return d
     if op == "check":
         return _legality(*rec["from"])
@@ -348,10 +367,18 @@ def save_op(req, i):
                   "genes": dict(zip(("hp", "atk", "def", "spa", "spd", "spe"), genes)),
                   "efforts": dict(zip(("hp", "atk", "def", "spa", "spd", "spe"), req.get("efforts") or [0] * 6)),
                   "stats": {k: 50 for k in ("hp", "atk", "def", "spa", "spd", "spe")},
-                  "moves": [{"id": 1, "name": "Tackle"}], "checksum_ok": True})
+                  "moves": [{"id": 1, "name": "Move #1"}], "checksum_ok": True})
         kind = (".uk8" if req.get("title") == "united-kingdom" else ".pa9") if h is None else SAVES[h].get("kind", ".pa9")
-        return {"data_b64": _b64(rec), "details": d, "legality": _legality(0, 1), "method": "solver", "ms": 3,
-                "file_name": f"0003-made{kind}"}
+        made = {"data_b64": _b64(rec), "details": d, "legality": _legality(0, 1), "method": "solver", "ms": 3,
+               "file_name": f"0003-made{kind}"}
+        if int(req["encounter"]) == 1:
+            # Encounter 1 stands for a title whose whole number space is searched: the ask did not
+            # exist as made, so the answer is the nearest one, with a few close ones besides.
+            near = {"genes": [28, 9, 31, 31, 31, 31], "total": 161, "off": 25, "order": "ordinary"}
+            made.update(method="all", exact=False, nearest=near, order="ordinary",
+                       runner_ups=[{"genes": [27, 31, 31, 31, 31, 9], "total": 160, "off": 26}])
+            made["own"] = {"result": "pass", "bytes": 80, "order": "ordinary"}   # and has a second check
+        return made
     if op == "check_all":
         cells = [(b, s) for b in range(BOXES) for s in range(SLOTS) if _cell(h, b, s)]
         entries, summ = [], {"passed": 0, "warnings": 0, "refused": 0}
@@ -377,7 +404,7 @@ PROFILE_OPS = {"gen_species", "gen_encounters", "gen_balls", "gen_moves", "gener
 SAVE_OPS = {"set_language", "open_save", "close_save", "list_box", "list_party", "get_slot", "check", "check_all",
             "export_slot", "take_slot", "put_slot", "write_save", "diff_saves", "set_fault", "read_record",
             "strings", "gen_species", "gen_encounters", "odds", "self_test", "gen_balls", "gen_moves", "generate", "trade_record", "make_gift",
-            "record_owner", "placeholder_offer"}
+            "record_owner", "placeholder_offer", "game_name"}
 
 
 def read_card(req):

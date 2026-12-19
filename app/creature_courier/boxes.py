@@ -116,9 +116,11 @@ class Boxes:
     """Saves are addressed by their index in My files' save list, never by a path from the page."""
 
     def __init__(self, service: CheckerService, save_paths: Callable[[], list[str]],
-                 title: Callable[[], str] | None = None):
+                 title: Callable[[], str] | None = None,
+                 said_title: Callable[[str], str | None] | None = None):
         self.service = service
         self._save_paths = save_paths
+        self._said_title = said_title       # the title the user says a save file is from, if they did
         self._title = title                 # the title picked at the top left; None: any save goes
         self._open: dict[str, _Open] = {}
         self._lock = threading.Lock()
@@ -131,6 +133,12 @@ class Boxes:
         return self._title() if self._title is not None else None
 
     # ---- saves
+    def open_args(self, path: str | Path) -> dict:
+        """What every open_save of a linked save is called with: the file, and the title the user
+        says it is from when they said so (two titles share a kind of save that cannot say)."""
+        said = self._said_title(str(path)) if self._said_title is not None else None
+        return {"path": str(path)} | ({"title": said} if said else {})
+
     def path_for(self, index: int) -> Path:
         paths = self._save_paths()
         if not 0 <= index < len(paths):
@@ -177,7 +185,7 @@ class Boxes:
                     c.call("close_save", save=cur.handle)
                 except CheckerError:
                     pass
-            info = c.call("open_save", path=key)
+            info = c.call("open_save", **self.open_args(key))
             self._open[key] = _Open(c, info["save"], st.st_size, st.st_mtime, info)
             return info["save"], info
 
@@ -253,7 +261,7 @@ class Boxes:
             rep.sha256 = file_sha256(Path(rep.path))
             # Its own checker process: a long report must not hold up boxes, details or a trade.
             c = self._report_checker = self.service.spawn()
-            handle = c.call("open_save", path=rep.path)["save"]
+            handle = c.call("open_save", **self.open_args(rep.path))["save"]
 
             def progress(done: int, total: int, found: list | None = None) -> None:
                 rep.done, rep.total = done, total

@@ -79,7 +79,8 @@ class SaveWriter:
             handles: list[str] = []
 
             def open_(p: Path) -> dict:
-                info = c.call("open_save", path=str(p))
+                # The new file is read as the title of the one it replaces.
+                info = c.call("open_save", **(self.boxes.open_args(path) | {"path": str(p)}))
                 handles.append(info["save"])
                 return info
 
@@ -236,7 +237,13 @@ class SaveWriter:
             return r, {(r["box"], r["slot"])}, [(r["box"], r["slot"], stored)]
 
         r, backup = self._change(index, apply, after_swap=after_swap)
-        return {"box": r["box"], "slot": r["slot"], "result": r["result"], "backup": backup}
+        out = {"box": r["box"], "slot": r["slot"], "result": r["result"], "backup": backup}
+        # Honshu: the receiving game evolves a kind that evolves by trade (the checker does it as
+        # the game does, before the creature is stored).
+        evo = r.get("trade_evolution")
+        if isinstance(evo, dict):
+            out["trade_evolution"] = evo
+        return out
 
     def add_record(self, index: int, raw: bytes, accept_warnings: bool = False, received: bool = False) -> dict:
         """An imported or received record into the first free slot. Party-size records are

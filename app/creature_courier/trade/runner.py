@@ -26,13 +26,27 @@ from typing import Callable, Protocol
 from ..localnet import crypto, station as st
 from ..radio import firmware
 from ..radio.base import Radio, RadioError
+from .. import titles
 from . import aes, engine as eng, identity as idn, session as ses, session_v8 as ses8, wire, zstd
+from . import honshu_link as hlink, honshu_session as hses, honshu_trade as htrade
 
 APP_VERSION = ses.APP_COMM_VERSION      # the only game version we join (design notes §10.1)
 GAME_VERSION_LABEL = "2.0.2"            # how that version is shown to people
 # The app communication version each title's room announces. United Kingdom runs the older
 # session (0x84), which has its own handshake and trade steps (_handshake_v8).
-TITLE_APP_VERSION = {"paris": APP_VERSION, "united-kingdom": 7}
+TITLE_APP_VERSION = {"paris": APP_VERSION, "united-kingdom": 7,
+                     "honshu-konoha": hses.APP_VERSION, "honshu-rekka": hses.APP_VERSION}
+# The two Honshu titles: the number each game's own records carry for it. Their trade is the
+# console's wireless trade corner: the console hosts a group, we join it as its partner
+# (_trade_honshu).
+HONSHU_GAME_NUMBER = {"honshu-konoha": 5, "honshu-rekka": 4}
+HONSHU_TICK_S = 0.002           # the console sends a frame about every 17 ms and waits for ours
+HONSHU_LINK_DELAY_S = 0.8       # after the session join, before the first link message
+HONSHU_ACCEPT_WAIT_S = 120.0    # how long the console's player may think about "accept?"
+HONSHU_IDLE_S = 300.0           # in the room or on the pick screen with nothing happening: then we back out
+HONSHU_STOP_WAIT_S = 120.0      # a polite stop needs the console's player; after this we just go
+HONSHU_AFTER_TRADE_S = 120.0    # the trade is saved; how long we wait for the console's player to leave the pick screen
+HONSHU_LINGER_S = 6.0           # after the goodbye: the console closes the session a few seconds later
 # The game mode the older title's room shows while its player is still in the trade menu
 # (seen on the console: 65535 in the menu, 60001 once it searches).
 UK_MENU_GAME_MODE = 0xFFFF
@@ -117,8 +131,10 @@ class Hooks:
     valid_record: Callable[[bytes], bool]                   # checksum of the host's record
     deliver: Callable[[bytes], dict]                        # save + box the received record
     keep_unconfirmed: Callable[[bytes], str | None] | None = None   # file a copy when a trade broke off midway
-    # capture trade: (the console's record, its player card as (id32, name) or None) -> result
-    captured: Callable[[bytes, tuple[int, str] | None], dict] | None = None
+    # capture trade: (the console's record, its player card as (id32, name) or None) -> result.
+    # The two Honshu titles read no creature: the record is empty and the card is the console's
+    # own player record as honshu_trade.player_of gives it (a dict).
+    captured: Callable[[bytes, tuple[int, str] | dict | None], dict] | None = None
 
 
 class _Stopped(Exception):
@@ -185,13 +201,15 @@ class TradeRunner:
     def __init__(self, radio: Radio, secrets: Secrets, hooks: Hooks, offer: Offer, card: bytes,
                  identity: Identity, clock: Callable[[], float] = time.monotonic,
                  sleep: Callable[[float], None] = time.sleep, wall: Callable[[], float] = time.time,
-                 station_factory: Callable[..., st.Station] = st.Station, title: str = "paris"):
+                 station_factory: Callable[..., st.Station] = st.Station, title: str = "paris",
+                 player: dict | None = None):
         self.title = title if title in TITLE_APP_VERSION else "paris"
         self.app_version = TITLE_APP_VERSION[self.title]
         self.radio = radio
         self.secrets = secrets
         self.hooks = hooks
         self.offer = offer
+        self.player = dict(player or {})     # the linked save's player, for a title whose trade shows it
         self.card = card
         self.identity = identity
         self.clock, self.sleep, self.wall = clock, sleep, wall
@@ -553,6 +571,8 @@ class TradeRunner:
             except queue.Empty:
                 continue
         raw = next(p for src, p in first if src == host_ip)
+        if self.title in HONSHU_GAME_NUMBER:
+            return self._trade_honshu(station, raw, first, our_ip, host_ip, ssid)
         if len(raw) > 4 and raw[4] == wire.VERSION_ENCRYPTED_V8:
             return self._handshake_v8(station, raw, first, our_ip, host_ip)
         if self.title != "paris":
@@ -868,6 +888,249 @@ class TradeRunner:
                 raise _Stopped()
             if now > deadline and joined_at is None:
                 return {"ok": False, "line": "R_uk_not_accepted"}
+
+    def _trade_honshu(self, station: st.Station, raw: bytes, first: list[tuple[bytes, bytes]],
+                      our_ip: bytes, host_ip: bytes, ssid: bytes) -> dict:
+        """The two Honshu titles. The console hosts its wireless trade group; we are the partner
+        that joins. Session, link and trade are the honshu_* modules; this is their loop, the
+        checks of what the console offers, and what the user is told. The console's player has
+        things to do that no message can do for them (accept us, sit down, pick, and choose
+        Cancel on the pick screen to leave), so each of those is a line on the page."""
+        self._log("L_key_check")
+        try:
+            key = self.secrets.game_key(raw, host_ip, ssid, lambda n, total: None)
+        except ValueError:
+            key = None
+        if key is None:
+            raise _Failed("L_game_key")
+        mark = getattr(self.secrets, "mark_version", None)
+        if mark is not None:
+            try:
+                mark(titles.get(self.title).version)
+            except Exception:                 # a note for the page; never a reason to stop the trade
+                log.debug("version mark not saved", exc_info=True)
+        room = wire.Room(aes.AESGCM(aes.session_key(key, ssid), tag_len=8), wire.nonce_base(ssid), zstd.Codec())
+        party = self.offer.party
+        if not isinstance(party, (bytes, bytearray)) or len(party) != htrade.RECORD_PARTY:
+            raise _Failed("L_session_ended", reason="no creature of this title to offer")
+        p = self.player
+        language = p.get("language") if isinstance(p.get("language"), int) and 1 <= p["language"] <= 7 else 2
+        raw_name = p.get("raw_name") if isinstance(p.get("raw_name"), (bytes, bytearray)) and p.get("raw_name") else None
+        trainer = htrade.Trainer(str(p.get("owner_name") or ""), int(p.get("id32") or 0) & 0xFFFFFFFF,
+                                 gender=1 if p.get("gender") == 1 else 0, version=HONSHU_GAME_NUMBER[self.title],
+                                 language=language, raw_name=bytes(raw_name) if raw_name else None)
+
+        checks: dict[bytes, _Check] = {}
+        refusal = {"reason": ""}
+        seen: list[str] = []                         # the trade's own lines, as they come
+
+        def accept(record: bytes) -> bool | None:
+            if record not in checks:
+                checks[record] = _Check(self.hooks.check, record)
+            if not checks[record].done():
+                return None
+            ok, why = checks[record].result()
+            refusal["reason"] = why
+            return ok
+
+        trade = htrade.TradeChild(trainer, bytes(party), accept=accept, log=lambda line, *a: seen.append(line))
+        link = hlink.LinkChild(hlink.name_record(trainer.game_data(), trainer.name_bytes()), trade.frame,
+                               log=lambda text: log.info("trade link: %s", text))
+        our_mac = station.card_mac or self.identity.mac
+        sess = hses.Session(room, our_ip, host_ip, our_mac, self.identity.player_id, on_link=link.receive,
+                            log=lambda text: log.info("trade session: %s", text))
+        now = self.clock()
+        for src, pkt in first:
+            sess.receive(pkt, src, now)
+
+        link_at: float | None = None                 # when the link may start
+        asked_at: float | None = None                # our name is with the console's player
+        partner = False
+        delivered: dict | None = None
+        saved_at: float | None = None
+        stop_at: float | None = None
+        stop_refused = False
+        leaving_at: float | None = None
+        last_change = now
+        last_state: tuple = ()
+        told_cancel = False
+        refused_now = False                          # our "no" is out and the console has not followed yet
+        capture = getattr(self.offer, "capture", False) is True
+        captured: dict | None = None                 # capture trade: what the console's player record gave
+
+        def flush(now: float) -> None:
+            for d in sess.tick(now):
+                try:
+                    self.radio.udp_send(self._sock, _ip(d.dst_ip), wire.PORT, d.data)
+                except RadioError:
+                    if self._radio_dead():
+                        raise _Failed("L_radio_ended") from None
+
+        def midway() -> bool:
+            """The creatures have started to change hands and the console has not saved yet."""
+            return delivered is None and (trade.phase in ("scene", "saving") or trade.traded)
+
+        def go(now: float) -> None:
+            """Leave at once: say goodbye on the link, then let the session close."""
+            nonlocal leaving_at
+            if leaving_at is None:
+                link.leave()
+                for msg in link.tick(now):
+                    sess.send_link(msg, now)
+                sess.leave()
+                leaving_at = now
+
+        def ended() -> dict:
+            if captured is not None:
+                return {"ok": bool(captured.get("ok")), "line": "R_captured" if captured.get("ok") else "R_capture_failed",
+                        "captured": captured}
+            if delivered is not None:
+                return {"ok": True, "line": "R_done", "received": delivered}
+            if midway():
+                picked = trade.host_party[trade.host_pick] if trade.host_pick is not None else None
+                self._keep_copy(trade.received or picked)
+                raise _Failed("L_stopped_midway")
+            if self._stop.is_set() or stop_at is not None:
+                raise _Stopped()
+            if link.end_reason == "not_accepted":
+                return {"ok": False, "line": "R_honshu_declined"}
+            if link.end_reason in ("refused", "no_slot", "name_timeout"):
+                return {"ok": False, "line": "R_honshu_rehost"}
+            if sess.end_reason == "not_accepted":
+                raise _Failed("L_join_not_accepted")
+            if sess.end_reason == "no_host":
+                raise _Failed("L_host_silent")
+            if asked_at is not None and not partner:
+                return {"ok": False, "line": "R_honshu_no_answer"}
+            if self._radio_dead():
+                raise _Failed("L_radio_ended")
+            if trade.outcome is not None and trade.outcome.kind == "stopped":
+                return {"ok": False, "line": "L_left"}       # the console's player backed out of the trade
+            raise _Failed("L_session_ended", reason=sess.end_reason or link.end_reason)
+
+        while True:
+            try:
+                src, pkt = self._inbox.get(timeout=HONSHU_TICK_S)
+                while True:
+                    sess.receive(pkt, src, self.clock())
+                    src, pkt = self._inbox.get_nowait()
+            except queue.Empty:
+                pass
+            now = self.clock()
+            if sess.state == "joined" and link_at is None:
+                link_at = now + HONSHU_LINK_DELAY_S
+            if link_at is not None and now >= link_at and sess.state == "joined":
+                for msg in link.tick(now):
+                    sess.send_link(msg, now)
+            flush(now)
+
+            # ---- what the user is told
+            if link.state == "wait" and asked_at is None:
+                asked_at = now
+                self._log("L_honshu_ask")
+            if link.state == "joined" and not partner:
+                partner = True
+                self._set_step(3)
+                self._log("L_partner")
+            for line in seen:
+                if line == "L_room" and not (trade.traded or stop_at is not None or trade.host_backouts >= 2):
+                    self._log("L_honshu_sit")
+                elif line == "L_offered":
+                    self._set_step(4)
+                    self._log("L_box")
+                elif line == "L_picked":
+                    self._set_step(5)
+                    self._log("L_picked")
+                elif line == "L_locked":
+                    self._set_step(6)
+                    self._log("L_locked")
+                elif line == "L_refused":
+                    self._set_step(4)
+                    self._log("L_refused", reason=refusal["reason"] or "damaged record")
+                    self._log("L_uk_refused_wait")       # the console's player picks another, or the user stops
+                    refused_now = True
+                elif line == "L_approved":
+                    self._set_step(7)
+                    self._log("L_approved")
+                elif line == "L_saving":
+                    self._log("L_done")
+                elif line == "L_backout":
+                    self._set_step(4)
+                    if not refused_now:                  # after our own "no" the console only follows
+                        self._log("L_backout")
+                    refused_now = False
+            seen.clear()
+            state = (sess.state, link.state, trade.phase, trade.said, trade.link.ready_count)
+            if state != last_state:
+                last_state, last_change = state, now
+
+            # ---- capture trade: the console's player record names its player; once both parties are
+            # swapped (nothing can change hands before a pick), read it and choose Cancel.
+            if capture and captured is None and trade.menu_ready and trade.host_player is not None:
+                card = htrade.player_of(trade.host_player)
+                try:
+                    captured = self.hooks.captured(b"", card) if card is not None and self.hooks.captured else \
+                        {"ok": False, "why": "profile.no_player_record"}
+                except Exception as e:               # nothing changed hands: report, never crash
+                    log.warning("console's player record not read: %s", type(e).__name__)
+                    captured = {"ok": False, "why": "profile.why_unknown"}
+                stop_at = now
+                trade.stop()
+
+            # ---- the trade stands once the console has saved: deliver at once, then leave politely
+            if delivered is None and trade.outcome is not None and trade.outcome.kind == "done" \
+                    and trade.outcome.received is not None:
+                self._set_step(8)
+                try:
+                    delivered = self.hooks.deliver(trade.outcome.received)
+                except Exception as e:               # a finished trade stays finished
+                    log.warning("received creature not delivered: %s", type(e).__name__)
+                    delivered = {"saved": None, "boxed": False, "why": "trade.result.why_unknown"}
+                saved_at = now
+            if trade.said and (trade.traded or stop_at is not None or trade.host_backouts >= 2) \
+                    and trade.phase == "menu" and not told_cancel:
+                told_cancel = True                   # our "cancel" is out; the console's player has to choose it too
+                self._log("L_honshu_saved" if delivered is not None else "L_honshu_cancel")
+
+            # ---- endings
+            if trade.phase == "closed" and leaving_at is None:
+                go(now)
+            if leaving_at is not None and (sess.state == "ended" or now - leaving_at >= HONSHU_LINGER_S):
+                return ended()
+            if (link.state == "closed" or sess.state == "ended") and leaving_at is None:
+                if sess.state == "ended":
+                    return ended()
+                go(now)                              # the link is over: close the session the usual way
+            if leaving_at is not None:
+                continue
+            if saved_at is not None and now - saved_at >= HONSHU_AFTER_TRADE_S:
+                go(now)                              # saved long ago and the console's player never left the pick screen
+                continue
+            if asked_at is not None and not partner and now - asked_at >= HONSHU_ACCEPT_WAIT_S:
+                go(now)
+                continue
+            if self._stop.is_set():
+                self._stop.clear()                   # a second press is a second request
+                if stop_at is None and not (partner and not trade.stop()):
+                    stop_at = now
+                    if not partner:
+                        go(now)                      # nothing has begun: just leave the group
+                    else:
+                        self._log("L_stopping")
+                elif stop_at is None and not stop_refused:
+                    stop_refused = True              # the scene runs or the console is saving
+                    self._log("L_cant_stop")
+                else:
+                    go(now)                          # asked twice: Stop is never a dead end
+                continue
+            if stop_at is not None and now - stop_at >= HONSHU_STOP_WAIT_S:
+                go(now)
+                continue
+            if partner and delivered is None and stop_at is None and not midway() \
+                    and now - last_change >= HONSHU_IDLE_S:
+                stop_at = now                        # nothing happened for a long time: back out the polite way
+                trade.stop()
+                self._log("L_stopping")
 
     def _keep_copy(self, record: bytes | None) -> None:
         if record is None or self.hooks.keep_unconfirmed is None:

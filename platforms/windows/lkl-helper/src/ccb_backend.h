@@ -34,6 +34,12 @@ struct ccb_backend {
     void (*cancel_wait)(void *ctx);
     int  (*reset)(void *ctx, uint32_t method);
     void (*close)(void *ctx);   /* the driver quiesces the card when the handle closes */
+    /* Optional (may be NULL). The whole kernel RAM as ONE run of CPU addresses made of `count`
+     * pieces of `piece` bytes: piece i sits at *va + i * piece and has its own card address
+     * dev[i]. The pieces need not be next to each other for the card. 0 = ok. Windows often has
+     * no single card-visible block as big as the kernel RAM (other programs hold the big runs of
+     * memory), while small blocks are always there. */
+    int  (*ram_alloc)(void *ctx, uint64_t piece, unsigned count, void **va, uint64_t *dev);
 };
 
 /* ccb_mock.c */
@@ -42,6 +48,7 @@ void ccb_mock_fire_irq(struct ccb_backend *be);
 uint8_t *ccb_mock_bar(struct ccb_backend *be, uint32_t bar);
 uint32_t ccb_mock_command(struct ccb_backend *be);   /* current PCI Command register */
 const uint8_t *ccb_mock_cfg(struct ccb_backend *be); /* the mock card's config space */
+void ccb_mock_ram_in_pieces(struct ccb_backend *be, int on);   /* offer ram_alloc (off by default) */
 
 #ifdef _WIN32
 /* ccb_win.c: opens the first bridge device interface. NULL + message on failure. */

@@ -26,8 +26,11 @@
 static struct ccb_backend *g_be;
 static struct {
     uint8_t *va;
-    uint64_t dev;
+    uint64_t dev;                           /* one block: its card address */
     uint64_t size;
+    unsigned pieces;                        /* 0 = one block */
+    uint64_t pdev[CCB_RAM_MAX_PIECES];      /* in pieces: each piece's card address */
+    int cross_logged;
 } g_ram;
 
 struct bar_res {
@@ -77,6 +80,17 @@ void *ccb_page_alloc(unsigned long size)
     if (!g_be || g_ram.va) {
         ccb_log("ccb: page_alloc without bridge or twice\n");
         return NULL;
+    }
+    if (g_be->ram_alloc && sz % CCB_RAM_PIECE == 0 && sz / CCB_RAM_PIECE <= CCB_RAM_MAX_PIECES) {
+        void *va = NULL;
+        unsigned n = (unsigned)(sz / CCB_RAM_PIECE);
+        if (g_be->ram_alloc(g_be->ctx, CCB_RAM_PIECE, n, &va, g_ram.pdev) == 0 && va) {
+            g_ram.va = va;
+            g_ram.size = sz;
+            g_ram.pieces = n;
+            return g_ram.va;
+        }
+        ccb_log("ccb: card-visible memory in %u pieces was not possible; asking for one block\n", n);
     }
     if (g_be->dma_alloc(g_be->ctx, sz, CCB_DMA_32BIT, &out) != 0) {
         ccb_log("ccb: could not get %llu bytes of card-visible memory\n", (unsigned long long)sz);
@@ -358,6 +372,22 @@ static unsigned long long pci_map_page(struct lkl_pci_dev *d, void *vaddr, unsig
     (void)d;
     if (p < g_ram.va || size == 0 || (uint64_t)(p - g_ram.va) + size > g_ram.size)
         return 0;   /* only kernel RAM is card-visible; LKL turns 0 into a mapping error */
+    if (g_ram.pieces) {
+        uint64_t off = (uint64_t)(p - g_ram.va);
+        unsigned first = (unsigned)(off / CCB_RAM_PIECE), last = (unsigned)((off + size - 1) / CCB_RAM_PIECE), k;
+        /* A buffer that runs from one piece into the next is only one buffer for the card when
+         * the two pieces are next to each other there too. */
+        for (k = first; k < last; k++) {
+            if (g_ram.pdev[k + 1] != g_ram.pdev[k] + CCB_RAM_PIECE) {
+                if (!g_ram.cross_logged) {
+                    g_ram.cross_logged = 1;
+                    ccb_log("ccb: a %lu-byte buffer lies across two pieces of kernel RAM; mapping refused\n", size);
+                }
+                return 0;
+            }
+        }
+        return g_ram.pdev[first] + off % CCB_RAM_PIECE;
+    }
     return g_ram.dev + (uint64_t)(p - g_ram.va);
 }
 

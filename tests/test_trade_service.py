@@ -20,7 +20,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "app"))
 
-from creature_courier import cards, checker  # noqa: E402
+from creature_courier import cards, checker, profile  # noqa: E402
 from creature_courier.gamefile import program  # noqa: E402
 from creature_courier.localnet import crypto  # noqa: E402
 from creature_courier.myfiles import Link  # noqa: E402
@@ -83,6 +83,16 @@ class TradeApi(unittest.TestCase):
         self.assertEqual((out["boxed"], out.get("why")), (False, "save.save_unlinked"))
         self.assertTrue(out["saved"])                                              # the file is kept
 
+    def test_a_creature_the_game_evolves_on_arrival_says_what_it_became(self):
+        # Honshu: the checker evolves a kind that evolves by trade before it is stored, as the
+        # game does; the result says what it became. Nothing is said when it did not evolve.
+        self.app.saves.add_record = lambda i, *a, **k: {"box": 0, "slot": 1, "trade_evolution": {"from": 75, "to": 76, "evolved": True}}
+        out = self.app.trades._deliver(str(self.save), bytes(range(256)) * 2)
+        self.assertEqual((out["boxed"], out.get("evolved_to")), (True, 76), out)
+        self.app.saves.add_record = lambda i, *a, **k: {"box": 0, "slot": 1, "trade_evolution": {"from": 95, "to": 95, "evolved": False}}
+        out = self.app.trades._deliver(str(self.save), bytes(range(256)) * 2)
+        self.assertNotIn("evolved_to", out)
+
     def link_files(self):
         keys = self.root / "user.keys"
         keys.write_text("\n".join(f"{n} = {'%02x' % (i + 1) * 16}" for i, n in enumerate(crypto.NEEDED[:4])) + "\n")
@@ -110,6 +120,86 @@ class TradeApi(unittest.TestCase):
         self.assertEqual(r["legality"]["result"], "warn")
         st, r = self.req("POST", "/api/trade/start", {"save": 0, "source": {"generated": True}})
         self.assertEqual((st, r["error"]), (422, "trade.generated_other_save"))
+
+    def test_my_files_asks_which_title_a_save_of_a_shared_kind_is_from(self):
+        # The two Honshu titles share a kind of save that does not say which it is from. My files
+        # shows what it was read as, and the user's word decides from then on, also after a relink.
+        self.link_files()
+        old = self.root / "honshu.sav"
+        old.write_bytes(b"HONSAVE?" + b"\x00" * (0x20000 - 8))     # the size of that kind of save
+        st, r = self.req("POST", "/api/files/link", {"kind": "save", "path": str(old)})
+        self.assertEqual(st, 200, r)
+        path = r["link"]["path"]
+
+        def row():
+            return next(l for l in self.req("GET", "/api/files")[1]["links"] if l["path"] == path)
+        self.assertEqual((row()["read_as"], row()["title_choices"], row()["title_sure"], row()["title"]),
+                         ("honshu-konoha", ["honshu-konoha", "honshu-rekka"], False, ""))
+        self.assertNotIn("title_choices", next(l for l in self.req("GET", "/api/files")[1]["links"] if l["kind"] == "save" and l["path"] != path))
+        for bad in ("paris", "nothing", None):
+            st, r = self.req("POST", "/api/files/save_title", {"path": path, "title": bad})
+            self.assertIn(st, (400, 422), bad)
+        self.assertEqual(self.req("POST", "/api/files/save_title", {"path": str(self.root / "no.sav"), "title": "honshu-rekka"})[0], 400)
+        st, r = self.req("POST", "/api/files/save_title", {"path": path, "title": "honshu-rekka"})
+        self.assertEqual((st, r["title"]), (200, "honshu-rekka"), r)
+        self.assertEqual((row()["read_as"], row()["title"]), ("honshu-rekka", "honshu-rekka"))
+        self.assertEqual(self.req("GET", "/api/boxes/saves")[1]["saves"][-1]["title"], "honshu-rekka")
+        # A save of another title is never offered the choice, and cannot be given one.
+        other = next(l.path for l in self.app.myfiles.links("save") if l.path != path)
+        self.assertEqual(self.req("POST", "/api/files/save_title", {"path": other, "title": "honshu-rekka"})[0], 422)
+        # Linked again (a refresh): the user's word stays; the legality report reads it the same way.
+        self.req("POST", "/api/files/link", {"kind": "save", "path": str(old)})
+        self.assertEqual(row()["read_as"], "honshu-rekka")
+        self.assertEqual(self.app.boxes.open_args(path), {"path": path, "title": "honshu-rekka"})
+        self.assertEqual(self.app.boxes.open_args(other), {"path": other})
+
+    def test_honshu_trades_from_its_save_and_takes_its_profile_from_the_console(self):
+        # Honshu: it trades a creature of a linked save, with that save's player. Without a save
+        # its own player profile stands in; the capture trade that makes one needs no save.
+        self.link_files()
+        old = self.root / "honshu.sav"
+        old.write_bytes(b"HONSAVE" + b"\x00" * 57)
+        self.app.myfiles._links.append(Link("save", str(old), "H"))
+        st, r = self.req("GET", "/api/boxes/saves")
+        self.assertEqual([(s["title"], s["can"]["generator"]) for s in r["saves"]], [("paris", True), ("honshu-konoha", False)])
+        self.req("POST", "/api/settings", {"title": "honshu-konoha"})
+        st, r = self.req("GET", "/api/boxes/all?save=1")
+        self.assertEqual(st, 200, r)
+        exe = next(l for l in self.app.myfiles._links if l.kind == "executable")
+        self.app.myfiles._links.append(Link("executable-honshu-konoha", exe.path, "eh"))
+        st, r = self.req("POST", "/api/trade/check", {"save": 1, "source": {"box": 0, "slot": 1}})
+        self.assertEqual((st, r.get("result")), (200, "pass"), r)
+        st, r = self.req("POST", "/api/trade/check", {"save": 1, "source": {"box": 0, "slot": 5}})
+        self.assertEqual((st, r["error"]), (422, "trade.offer_refused"))
+        st, r = self.req("POST", "/api/trade/check", {"save": None, "source": {"capture": True}})
+        self.assertEqual((st, r.get("result")), (200, "pass"), r)
+        st, r = self.req("POST", "/api/trade/check", {"save": None, "source": {"record": "x"}})
+        self.assertEqual(r.get("error"), "trade.no_profile", r)
+        self.assertFalse(self.req("GET", "/api/trade/status")[1]["busy"])
+        # the offer is this title's size of record, and the console is shown the save's own player
+        tr, _ = self.app.trades._offer_checked(1, {"box": 0, "slot": 1}, True)
+        self.assertEqual(self.app.trades._as_title(), {"title": "honshu-konoha"})
+        self.assertEqual(len(__import__("base64").b64decode(tr["encrypted_party_b64"])), 100)
+        who = self.app.trades._player(1)
+        self.assertEqual((who["owner_name"], who["id32"], who["gender"], who["raw_name"][:6]),
+                         ("Tester", 0x0102D431, 1, bytes.fromhex("ced9e7e8d9e6")))
+        self.assertEqual(self.app.trades._player(None), {})
+        self.assertEqual(self.app.trades._player(None, capture=True)["owner_name"], "Courier")
+
+        # The capture: the console's own player record (no creature) becomes this title's profile.
+        self.app.trades._record_title = "honshu-konoha"
+        card = {"id32": 0xD4310102, "name_raw": bytes.fromhex("c7bbd3bbffffff"), "gender": 1, "language": 2}
+        got = self.app.trades._captured(b"", card)
+        self.assertTrue(got["ok"], got)
+        self.assertEqual((got["title"], got["profile"]["owner_name"], got["profile"]["id32"], got["profile"]["source"]),
+                         ("honshu-konoha", "MAYA", 0xD4310102, "trade"))
+        self.assertIsNone(profile.load(self.app.data.root, "honshu-rekka"))      # each title its own
+        who = self.app.trades._player(None)
+        self.assertEqual((who["owner_name"], who["id32"], who["gender"]), ("MAYA", 0xD4310102, 1))
+        # A record from a game in another language is not this title's player.
+        bad = self.app.trades._captured(b"", dict(card, language=3))
+        self.assertEqual(bad, {"ok": False, "why": "profile.bad_language"})
+        self.assertEqual(self.app.trades._captured(b"", {"id32": 1}), {"ok": False, "why": "profile.damaged"})
 
     def test_second_title_offers_like_the_first(self):
         # United Kingdom trades a creature of its own save; the checks are the same.
@@ -172,7 +262,9 @@ class TradeApi(unittest.TestCase):
         big = Path(exe.path).read_bytes() + b"\0" * (1 << 20)      # My files wants a full-size game file
         Path(exe.path).write_bytes(big)
         st, r = self.req("GET", "/api/status")
-        self.assertEqual([x["id"] for x in r["titles"]], ["paris", "united-kingdom"])
+        self.assertEqual([x["id"] for x in r["titles"]], ["paris", "united-kingdom", "honshu-konoha", "honshu-rekka"])
+        # What a title can do comes with it: the page greys out trading for one that cannot yet.
+        self.assertEqual([(x["trade"], x["profile"]) for x in r["titles"]], [(True, True), (True, True), (True, True), (True, True)])
         self.assertNotIn("file:executable", trade_missing()[1])
         self.req("POST", "/api/settings", {"title": "united-kingdom"})
         self.assertEqual(trade_missing()[0], "united-kingdom")

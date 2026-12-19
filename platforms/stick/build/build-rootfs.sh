@@ -109,6 +109,7 @@ mmdebstrap \
   --customize-hook="mkdir -p \"\$1/opt/courier/checker\" && cp -a --no-preserve=ownership '$checker/.' \"\$1/opt/courier/checker/\" && chmod 755 \"\$1/opt/courier/checker/cc-checker\"" \
   --customize-hook='chroot "$1" useradd --system --create-home --home-dir /var/lib/courier --shell /usr/sbin/nologin --groups audio,video,input,render courier' \
   --customize-hook='mkdir -p "$1/data" "$1/etc/network"' \
+  --customize-hook='printf "courier\n" > "$1/etc/hostname" && printf "127.0.0.1\tlocalhost\n127.0.1.1\tcourier\n::1\tlocalhost ip6-localhost ip6-loopback\nff02::1\tip6-allnodes\nff02::2\tip6-allrouters\n" > "$1/etc/hosts"' \
   --customize-hook='printf "0.0 0 0.0\n0\nLOCAL\n" > "$1/etc/adjtime"' \
   --customize-hook='install -D -m644 "$1/etc/firefox/policies/policies.json" "$1/usr/lib/firefox-esr/distribution/policies.json"' \
   --customize-hook='ln -sf /run/courier-display/scale.js "$1/usr/lib/firefox-esr/defaults/pref/zz-courier-scale.js"' \

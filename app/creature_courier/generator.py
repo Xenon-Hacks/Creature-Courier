@@ -197,6 +197,12 @@ class Generator:
                      "profile": index is None, "request": args, "details": res["details"], "legality": res["legality"],
                      "method": res.get("method"), "ms": res.get("ms"), "file": name, "record_sha256": sha,
                      "wording": WORDING}
+            # A title whose whole number space is searched says whether the ask exists as it was
+            # made, the nearest one when it does not, and a few close ones besides; a title with a
+            # second check gives its result.
+            for k in ("exact", "nearest", "runner_ups", "order", "own"):
+                if k in res:
+                    entry[k] = res[k]
             self._write(entry)
             return entry
         finally:

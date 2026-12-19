@@ -103,7 +103,7 @@ class App:
         self.library_setup: dict | None = None
         self._library_lock = threading.Lock()
         self.checker.set_language(str(self.settings().get("language") or "en"))
-        self.boxes = Boxes(self.checker, lambda: [lk.path for lk in self.myfiles.links("save")], lambda: self.title().id)
+        self.boxes = Boxes(self.checker, lambda: [lk.path for lk in self.myfiles.links("save")], lambda: self.title().id, self.myfiles.save_title)
         self.saves = SaveWriter(self.boxes, data.backups, data.released)
         self.generator = Generator(self.boxes, self.saves, data.history, data.root)
         self.trades = TradeService(self)
@@ -378,6 +378,23 @@ class Handler(BaseHTTPRequestHandler):
             for l in links:
                 if l.get("kind") in titles.EXECUTABLES:
                     l["version"] = gamesecrets.checked_version(Path(l["path"]), cache)
+                    t = titles.by_executable(l.get("kind"))
+                    if t is not None and t.paste_passphrase:
+                        # This title's game file does not carry the room passphrase as a plain
+                        # string, so the user pastes it; say whether one is stored for this file.
+                        l["passphrase_set"] = gamesecrets.has_user_passphrase(Path(l["path"]), cache)
+            # A save that cannot say which of two titles it is from: the titles it could be, the
+            # one it is read as, and whether there was anything to go by. My files asks the user.
+            if a.boxes.service.available:
+                for i, l in enumerate(x for x in links if x.get("kind") == "save"):
+                    try:
+                        info = a.boxes.open_any(i)[1]
+                    except Exception:           # the list must still work without it
+                        log.debug("no title info for save %d", i, exc_info=True)
+                        continue
+                    if info.get("title_choices"):
+                        l["read_as"], l["title_choices"] = info.get("title"), info["title_choices"]
+                        l["title_sure"] = info.get("title_sure") is not False
             return self._json({"kinds": list(KINDS), "links": links})
         if ep == "trade/status":
             return self._json(a.trades.status())
@@ -778,6 +795,45 @@ class Handler(BaseHTTPRequestHandler):
                 return self._error("error.bad_request")
             a.localkeys.clear(b["name"])
             return self._json({"ok": True})
+        if ep == "game-passphrase/set":
+            # The room passphrase for a title whose game file does not carry it as text. Kept in
+            # the user's own key cache, keyed to the file; never leaves the user's machine.
+            path, value = b.get("path"), b.get("value")
+            if not isinstance(path, str) or not isinstance(value, str):
+                return self._error("error.bad_request")
+            link = a.myfiles.by_path(path)
+            if link is None or titles.by_executable(link.kind) is None:
+                return self._error("error.bad_request")
+            cache = keysearch.KeyCache(a.data.cache / "keys.json")
+            err = gamesecrets.set_user_passphrase(Path(path), cache, value)
+            log.info("room passphrase for %s %s", link.kind, "rejected" if err else "saved")
+            return self._error(err, 422) if err else self._json({"ok": True})
+        if ep == "game-passphrase/clear":
+            path = b.get("path")
+            if not isinstance(path, str):
+                return self._error("error.bad_request")
+            link = a.myfiles.by_path(path)
+            if link is None or titles.by_executable(link.kind) is None:
+                return self._error("error.bad_request")
+            cache = keysearch.KeyCache(a.data.cache / "keys.json")
+            gamesecrets.clear_user_passphrase(Path(path), cache)
+            return self._json({"ok": True})
+        if ep == "files/save_title":    # "this save is from": only between the titles its kind of save allows
+            path, title = b.get("path"), b.get("title")
+            index = a.boxes.index_of(path) if isinstance(path, str) else None
+            if index is None or not isinstance(title, str):
+                return self._error("error.bad_request")
+            if a.trades.status().get("busy"):
+                return self._error("title.trade_running", 409)
+            try:
+                choices = a.boxes.open_any(index)[1].get("title_choices") or []
+            except CheckerError as e:
+                return self._error(f"checker.{e.code}", 422)
+            if title not in choices or title not in titles.TITLES:
+                return self._error("error.bad_request", 422)
+            a.myfiles.set_title(path, title)
+            a.boxes.forget(Path(path))              # read again as that title
+            return self._json({"ok": True, "title": a.boxes.open_any(index)[1].get("title")})
         if ep == "files/unlink":
             kind = b.get("kind")
             if kind not in KINDS:

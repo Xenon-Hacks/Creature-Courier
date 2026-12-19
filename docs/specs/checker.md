@@ -137,7 +137,9 @@ check, message}` (message in the session language, from the checker library's lo
   `caught_in` (the title whose game it was caught in, or null), `checksum_ok`) and
   `placeholder_offer` (`owner_name`, `id32`, `gender`, `language`, optional `title` → the same
   shape as `trade_record`: a legal common creature made for that player, offered in a capture
-  trade that is cancelled before anything changes hands).
+  trade that is cancelled before anything changes hands). For the two Honshu titles no creature is
+  read: their console sends its own player record first, and `game_name` (`title`, `raw_b64`: the
+  name's bytes in the game's letters → `name`) reads the name in it as text.
 
 ## 5. Tests
 

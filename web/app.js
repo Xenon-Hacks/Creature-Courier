@@ -419,8 +419,18 @@ function legalityBar(run) {
     const bad = l.lines?.find((x) => x.severity === "invalid") ?? l.lines?.find((x) => x.severity === "fishy");
     bar.className = `bar ${l.result === "pass" ? "ok" : l.result === "warn" ? "warn" : "bad"}`;
     bar.replaceChildren(legalPill(l), " ", bad ? (bad.message) : t(`details.legal_long.${l.result}`));
+    const own = ownBar(l.own);       // the second check, when the checker ran it on this creature
+    if (own) bar.after(own);
   });
   return bar;
+}
+
+// The second check, for titles that have one: the creature rebuilt the way the game writes it and
+// compared byte for byte. Nothing is shown for a title without it.
+function ownBar(own) {
+  if (!own) return null;
+  const ok = own.result === "pass";
+  return el("div", { class: `bar ${ok ? "ok" : "bad"}` }, ok ? t("details.own.pass", { n: own.bytes }) : t("details.own.differ"));
 }
 
 // The big trade button. `source` names what to send: { box, slot }, { record } or { generated: true }.
@@ -429,11 +439,11 @@ function tradeButton(label, source) {
   const busy = !!state.tradeSnap?.busy;
   // With no save linked, the player profile stands in for the player (My files).
   const hasSave = state.save !== null && state.save !== undefined;
-  // Trading works with Paris and United Kingdom. Other titles: button greyed out.
+  // Trading works only with the titles that list it; the save's title when one is linked, else the picked one.
   const row = state.saves?.find((x) => x.index === state.save);
-  const titleOk = !hasSave || !row?.title || row.title === "paris" || row.title === "united-kingdom";
+  const titleOk = titleRow(hasSave && row?.title ? row.title : activeTitle())?.trade !== false;
   // Each of these titles has its own player profile to stand in for a save; any other title trades from a linked save.
-  const needsSave = !hasSave && !PROFILE_TITLES.includes(activeTitle());
+  const needsSave = !hasSave && !profileTitles().includes(activeTitle());
   const ok = f?.available && source && titleOk && !needsSave && (hasSave || (!!state.profile && !source.box && source.slot === undefined));
   return el("button", {
     class: "big primary trade-btn", disabled: !ok || busy,
@@ -533,6 +543,8 @@ function tradePanel() {
     el("h3", {}, t("trade.progress")),
     // United Kingdom trades without a code: one console nearby, nothing to tell apart.
     activeTitle() === "united-kingdom" ? el("div", { class: "bar" }, t("trade.howto_open"))
+      // The two Honshu titles: the console opens a trade group and its player accepts us.
+      : activeTitle().startsWith("honshu-") ? el("div", { class: "bar" }, t("trade.howto_honshu"))
       : el("div", { class: "bar" }, t("trade.howto_a"), el("strong", { class: "code" }, "1234 5678"), t("trade.howto_b")),
     el("div", { class: "trade-grid" },
       el("ol", { class: "steps" }, TRADE_STEPS.map((s) => el("li", {}, el("span", { class: "dot" }), t(`trade.step.${s}`)))),
@@ -601,7 +613,7 @@ function renderTrade(snap) {
     const p = r.captured.profile;
     res.replaceChildren(...[
       el("strong", {}, t(r.captured.ok ? "profile.capture.done" : "profile.capture.failed")),
-      p ? el("p", {}, profileLine(p)) : el("p", {}, t(r.captured.why || "profile.why_unknown")),
+      p ? el("p", {}, profileLine(p, r.captured.title)) : el("p", {}, t(r.captured.why || "profile.why_unknown")),
       el("p", { class: "muted" }, t("profile.capture.nothing_traded")),
     ]);
     if (r.captured.ok && !state.profileShown) { state.profileShown = true; reloadPlayer().then(() => { if (state.page === "my_files") show("my_files"); }); }
@@ -614,6 +626,7 @@ function renderTrade(snap) {
     got ? el("p", { class: "muted" }, got.boxed ? t("trade.result.boxed", { box: got.box + 1, slot: got.slot + 1 })
       : got.saved ? t("trade.result.kept", { file: got.saved, why: t(got.why || "trade.result.why_unknown") })
       : t("trade.result.not_kept")) : null,
+    got?.evolved_to ? el("p", {}, t("trade.result.evolved", { species: species_no({ species: got.evolved_to }) })) : null,
   ].filter(Boolean));
   // Design notes 9.3: a refusal the user must know about also opens a dialog, once.
   const once = `${snap.lines?.[0]?.t}-${r.line}`;
@@ -642,10 +655,15 @@ function saveName(s) {
 
 // The title picked at the top left decides the game file and which saves the pages use.
 function activeTitle() { return state.status?.title || "paris"; }
-const PROFILE_TITLES = ["paris", "united-kingdom"];     // titles with a player profile of their own
+function titleRow(id) { return state.status?.titles?.find((x) => x.id === id); }
+// The two Honshu titles (the game of an older generation, on the console as a re-release).
+function isHonshu(title) { return String(title || "").startsWith("honshu-"); }
+
+// Titles whose player profile can stand in for a save.
+function profileTitles() { return (state.status?.titles || []).filter((x) => x.profile !== false).map((x) => x.id); }
 function saveTitle(s) { return s?.title || "paris"; }
 function titleLabel(id) {
-  const row = state.status?.titles?.find((x) => x.id === id);
+  const row = titleRow(id);
   return row ? `${t(`title.${id}`)} (${row.year})` : t(`title.${id}`);
 }
 function titleSaves() { return (state.saves || []).filter((s) => saveTitle(s) === activeTitle()); }
@@ -845,7 +863,7 @@ const views = {
       x.c.gene_total !== undefined && x.c.gene_total !== null ? t("trade.genes", { n: x.c.gene_total }) : null, x.c.owner_name ? t("trade.owner_name", { owner_name: x.c.owner_name }) : null,
       x.kind === "rec" ? t("trade.received") : t("trade.your_save"), x.kind === "rec" && !x.r.checksum_ok ? t(x.r.note) : null]
       .filter(Boolean).join(" · ")))));
-    const input = el("input", { type: "file", accept: ".pa9,.pk8", hidden: true, onchange: async () => {
+    const input = el("input", { type: "file", accept: ".pa9,.pk8,.pk3", hidden: true, onchange: async () => {
       const f = input.files[0]; if (!f) return;
       const buf = new Uint8Array(await f.arrayBuffer());
       let bin = ""; for (const b of buf) bin += String.fromCharCode(b);
@@ -1261,7 +1279,7 @@ const views = {
     // No save linked: the Generator works from the player profile (made from a trade, or typed in).
     const saveQ = save === null ? "" : `save=${save}&`;
     let saveLabel = "";
-    if (save === null && !PROFILE_TITLES.includes(activeTitle())) {
+    if (save === null && !profileTitles().includes(activeTitle())) {
       // No player profile for this title: its creatures need a linked save.
       pane.replaceChildren(el("p", {}, t("save.needs_save")));
       return [el("p", { class: "muted" }, t("save.needs_save"))];
@@ -1466,7 +1484,8 @@ const views = {
       go.disabled = !enc || bad;
       ruleMsg.replaceChildren(bad ? t(enc.giant ? "gen.gene_rule_giant" : "gen.gene_rule", { n: needPerfect }) : "");
     };
-    const notes = [enc?.flawless_genes ? t("gen.note.flawless", { n: enc.flawless_genes }) : null, enc?.giant ? t("gen.note.giant") : null, enc?.fixed_ball ? t("gen.note.fixed_ball") : null].filter(Boolean);
+    const notes = [enc?.flawless_genes ? t("gen.note.flawless", { n: enc.flawless_genes }) : null, enc?.giant ? t("gen.note.giant") : null, enc?.fixed_ball ? t("gen.note.fixed_ball") : null,
+      enc?.nearest ? t("gen.note.nearest") : null, enc?.genes_short ? t("gen.note.genes_short") : null].filter(Boolean);
     pane.replaceChildren(
       el("h2", { class: "detail-title" }, species_no({ species: sp.species, form: g.form })),
       el("p", { class: "detail-sub" }, t("gen.for", { save: saveLabel }), triesText),
@@ -1720,8 +1739,17 @@ function genResult(e) {
     toast(t("records.added", { name: nm(d), box: r.data.box + 1, slot: r.data.slot + 1, backup: r.data.backup }));
     show("generator");
   };
+  // The whole number space was searched: say whether the ask exists as made, and if not, that this is
+  // the nearest one; list the few next closest.
+  const geneText = (g) => (Array.isArray(g) ? g : ["hp", "atk", "def", "spa", "spd", "spe"].map((k) => g[k])).join("/");
+  const nearestNote = e.exact === false && e.nearest
+    ? el("p", { class: "pill warning" }, t("gen.nearest", { genes: geneText(e.nearest.genes), off: e.nearest.off })) : null;
+  const others = Array.isArray(e.runner_ups) && e.runner_ups.length
+    ? el("p", { class: "muted small" }, t("gen.runner_ups"), " ", e.runner_ups.map((o) => geneText(o.genes)).join(" · ")) : null;
   return [...detailsNodes(d, d.owner_fixed ? t("gen.made_fixed", { kind: ownerText(d) }) : t("gen.made_for", { owner_name: d.owner_name, owner_id: d.owner_id })),
+    nearestNote, others,
     legalityBar(async () => e.legality),
+    e.legality?.own ? null : ownBar(e.own),
     oddsBlock(e.save === null ? "generated=1" : `save=${e.save}&generated=1`),
     // Made from the player profile: there is no save to add it to, only a trade sends it.
     e.profile ? el("p", { class: "muted" }, t("gen.profile_trade_only")) : null,
@@ -1736,7 +1764,13 @@ function genResult(e) {
 // from a creature the user caught and offers in a capture trade (checked against the console's own
 // player card, then canceled: nothing changes hands). It is not a save and the app never makes one.
 const LANGUAGE_NAMES = { 1: "日本語", 2: "English", 3: "Français", 4: "Italiano", 5: "Deutsch", 7: "Español", 8: "한국어", 9: "简体中文", 10: "繁體中文", 11: "Español (LatAm)" };
-function profileLine(p) {
+function profileLine(p, title) {
+  // The two Honshu titles show the ID as the game does (the low half, 5 digits) and the secret
+  // ID beside it; their game is English only.
+  if (isHonshu(title || activeTitle())) {
+    return t("profile.line_honshu", { name: p.owner_name, id: String(p.id32 & 0xFFFF).padStart(5, "0"),
+      sid: String(p.id32 >>> 16).padStart(5, "0"), gender: t(p.gender === 1 ? "profile.gender.f" : "profile.gender.m") });
+  }
   return t("profile.line", { name: p.owner_name, id: String(p.id32 % 1000000).padStart(6, "0"),
     gender: t(p.gender === 1 ? "profile.gender.f" : "profile.gender.m"), language: LANGUAGE_NAMES[p.language] ?? `#${p.language}` });
 }
@@ -1757,6 +1791,7 @@ async function profileCard() {
   const busy = !!state.tradeSnap?.busy;
   // Each title keeps its own profile: this card shows (and a capture makes) the picked title's.
   const title = r.data.title || activeTitle();
+  const honshu = isHonshu(title);
   const capture = el("button", { class: "primary trade-btn", disabled: !f?.available || busy,
     title: !f?.available ? t("trade.unavailable") : null,
     onclick: () => { state.profileShown = false; startTrade({ capture: true }); } },
@@ -1773,13 +1808,14 @@ async function profileCard() {
   return el("div", { class: "card" },
     el("div", { class: "row" }, el("strong", { class: "grow" }, t("profile.title")),
       el("span", { class: `pill ${p ? "ok" : "warning"}` }, t(p ? "profile.ready" : "profile.none"))),
-    el("p", { class: "muted" }, t("profile.intro")),
+    el("p", { class: "muted" }, t(honshu ? "profile.intro_honshu" : "profile.intro")),
     el("p", { class: "muted small" }, t("profile.for_title", { title: t(`title.${title}`) })),
-    p ? el("p", {}, profileLine(p), " ", el("span", { class: "muted" }, t(`profile.source.${p.source}`))) : null,
-    // United Kingdom's add-on has two areas, each with its own pass; Paris's has one switch.
-    ...(p ? (title === "united-kingdom" ? [toggle("addon_1"), toggle("addon_2")] : [toggle("addon")]) : []),
-    p ? toggle("star_item") : null,
-    el("p", { class: "muted small" }, t("profile.how")),
+    p ? el("p", {}, profileLine(p, title), " ", el("span", { class: "muted" }, t(`profile.source.${p.source}`))) : null,
+    // United Kingdom's add-on has two areas, each with its own pass; Paris's has one switch. The
+    // Honshu titles have neither an add-on nor an item that raises ★ odds.
+    ...(p && !honshu ? (title === "united-kingdom" ? [toggle("addon_1"), toggle("addon_2")] : [toggle("addon")]) : []),
+    p && !honshu ? toggle("star_item") : null,
+    el("p", { class: "muted small" }, t(honshu ? "profile.how_honshu" : "profile.how")),
     el("div", { class: "row" }, capture,
       p ? el("button", { onclick: async () => {
         if (!(await ask(t("profile.forget_ask")))) return;
@@ -1900,6 +1936,27 @@ async function checkerLibraryCard() {
     el("p", { class: "muted" }, t("checkerlib.hint")));
 }
 
+// A title whose game file does not carry the room passphrase as text: the user pastes it here.
+// Stored in the user's own data folder against this file; never sent anywhere else.
+function passphraseBox(l) {
+  const input = el("input", { type: "password", class: "grow",
+    placeholder: t(l.passphrase_set ? "gamepass.saved" : "gamepass.placeholder") });
+  const save = async () => {
+    if (!input.value) return;
+    const r = await api("game-passphrase/set", { path: l.path, value: input.value });
+    toast(t(r.ok ? "gamepass.stored" : r.data.error));
+    if (r.ok) await refresh();
+  };
+  return el("div", { class: "row" },
+    el("span", { class: `pill ${l.passphrase_set ? "ok" : "warning"}` },
+      t(l.passphrase_set ? "gamepass.ready" : "gamepass.needed")),
+    el("label", { class: "muted grow" }, t("gamepass.label"), " ", input),
+    el("button", { class: "primary", onclick: save }, t(l.passphrase_set ? "localkeys.replace" : "localkeys.save")),
+    l.passphrase_set ? el("button", { onclick: async () => {
+      await api("game-passphrase/clear", { path: l.path }); await refresh();
+    } }, t("localkeys.clear")) : null);
+}
+
 // Pages from the More menu: full width.
 const plainViews = {
   async my_files() {
@@ -1917,7 +1974,17 @@ const plainViews = {
           el("div", {}, l.label, " ", el("span", { class: `pill ${l.validation.status}` }, t(l.validation.message, l.validation.details))),
           el("div", { class: "path" }, l.path),
           kind === exeKind ? el("div", { class: "muted" }, l.version ? t("files.version_ok", { v: l.version }) : t("files.version_unchecked", { v: exeVersion })) : null,
-          l.changed_since_link ? el("div", { class: "muted" }, t("files.changed")) : null),
+          l.passphrase_set !== undefined ? passphraseBox(l) : null,
+          l.changed_since_link ? el("div", { class: "muted" }, t("files.changed")) : null,
+          // Two titles share a kind of save that does not say which of them it is from: the user says.
+          kind === "save" && l.title_choices ? el("label", { class: "muted" }, t("files.save_from"), " ",
+            el("select", { onchange: async (e) => {
+              const r = await api("files/save_title", { path: l.path, title: e.target.value });
+              if (!r.ok) toast(t(r.data?.error || "error.bad_request"));
+              await savesOrNull();                // the Save menu at the top follows at once
+              await refresh();
+            } }, ...l.title_choices.map((id) => el("option", { value: id, selected: id === l.read_as ? "" : null }, titleLabel(id))))) : null,
+          kind === "save" && l.title_choices && !l.title && !l.title_sure ? el("div", { class: "muted" }, t("files.save_from_unsure")) : null),
         el("button", { title: t("files.unlink_note"), onclick: async () => {
           await api("files/unlink", { kind, path: l.path });
           if (kind === "save") await savesOrNull();   // the Save menu at the top follows at once

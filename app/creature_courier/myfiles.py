@@ -41,6 +41,8 @@ KINDS: dict[str, Kind] = {
     "keys": Kind("keys"),
     "executable": Kind("executable"),
     "executable-united-kingdom": Kind("executable-united-kingdom"),
+    "executable-honshu-konoha": Kind("executable-honshu-konoha"),
+    "executable-honshu-rekka": Kind("executable-honshu-rekka"),
     "save": Kind("save", multiple=True),
     "archives": Kind("archives", is_dir=True),
     "music": Kind("music"),
@@ -57,6 +59,7 @@ class Link:
     linked_at: float = 0.0
     size: int = 0
     mtime: float = 0.0
+    title: str = ""        # a save only: the title the user says it is from, when the file cannot say
 
 
 class MyFiles:
@@ -94,6 +97,10 @@ class MyFiles:
         xs = self.links(kind)
         return xs[0] if xs else None
 
+    def by_path(self, path: str) -> Link | None:
+        with self._lock:
+            return next((x for x in self._links if x.path == path), None)
+
     def link(self, kind: str, path: str, label: str = "") -> tuple[Link, Validation]:
         if kind not in KINDS:
             raise ValueError(f"unknown kind {kind!r}")
@@ -114,12 +121,27 @@ class MyFiles:
                 if at is None:
                     self._links.append(lk)
                 else:
+                    lk.title = self._links[at].title        # what the user said about it stays
                     self._links[at] = lk
             else:
                 self._links = [x for x in self._links if x.kind != kind]
                 self._links.append(lk)
             self._store()
         return lk, v
+
+    def set_title(self, path: str, title: str) -> bool:
+        """Remember which title the user says a linked save is from ("" forgets it)."""
+        with self._lock:
+            lk = next((x for x in self._links if x.kind == "save" and x.path == path), None)
+            if lk is None:
+                return False
+            lk.title = title
+            self._store()
+            return True
+
+    def save_title(self, path: str) -> str | None:
+        with self._lock:
+            return next((x.title or None for x in self._links if x.kind == "save" and x.path == path), None)
 
     def unlink(self, kind: str, path: str | None = None) -> int:
         """Forget a link. The user's file is never touched."""

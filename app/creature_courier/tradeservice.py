@@ -102,6 +102,23 @@ class TradeService:
             p = self._app_player()
         return identity.card(p["id32"], p["owner_name"])
 
+    def _player(self, save: int | None, capture: bool = False) -> dict:
+        """The linked save's own player, for a title whose trade shows the partner who we are
+        (name, both halves of the id, gender, language). Without a save: the title's player
+        profile, or for a capture trade before there is one, the app's stand-in player."""
+        if save is None:
+            p = profile.load(self.app.data.root, self._title(None))
+            if p is None:
+                return self._app_player() if capture else {}
+            return {k: p[k] for k in ("owner_name", "id32", "gender", "language")}
+        info = self.app.boxes.info(save)
+        try:
+            raw_name = base64.b64decode(info.get("owner_name_raw_b64") or "")
+        except ValueError:
+            raw_name = b""
+        return {"owner_name": str(info.get("owner_name") or ""), "id32": int(info.get("id32") or 0),
+                "gender": info.get("gender"), "language": info.get("language"), "raw_name": raw_name}
+
     def _as_title(self) -> dict:
         """The checker reads a bare record as Paris unless it is told the title."""
         title = getattr(self, "_record_title", "paris")
@@ -114,9 +131,13 @@ class TradeService:
         return str(self.app.boxes.info(save).get("title") or "paris")
 
     def _needs_save(self, save: int | None, capture: bool = False) -> None:
-        """Without a save, and for the capture trade that makes a profile, the title needs a
-        player profile of its own (Paris and United Kingdom both have one)."""
-        if self._title(save) not in profile.TITLES and (save is None or capture):
+        """A title that does not trade yet stops here, whatever is asked. Without a save, and for
+        the capture trade that makes a profile, the title needs a player profile of its own
+        (Paris and United Kingdom both have one)."""
+        title = self._title(save)
+        if title not in titles.TITLES or not titles.get(title).trade:
+            raise TradeError("trade.not_for_title")
+        if title not in profile.TITLES and (save is None or capture):
             raise TradeError("trade.needs_save")
 
     def _exe_link(self, save: int | None):
@@ -229,11 +250,9 @@ class TradeService:
             raise TradeError("trade.keys_not_ready")
 
     def _offer_checked(self, save: int | None, source: dict, accept_warnings: bool) -> tuple[dict, dict]:
-        # Paris and United Kingdom can offer a creature, a card's gift included, from a save or
-        # from the title's player profile. The checker refuses a card of the other title.
+        # A title that trades can offer a creature, a card's gift included, from a save or
+        # from the title's player profile. The checker refuses a card of another title.
         title = self._title(save)
-        if title not in ("paris", "united-kingdom"):
-            raise TradeError("trade.not_for_title")
         self._needs_save(save)
         self._record_title = title
         raw = self._offer_record(save, source)
@@ -243,6 +262,8 @@ class TradeService:
             raise TradeError("trade.offer_damaged")
         if tr.get("in_title") is False:
             raise TradeError("trade.offer_not_in_title")
+        if tr.get("holds_mail") is True:
+            raise TradeError("trade.offer_holds_mail")
         # our own creature is checked first: refused = no trade; warnings need a yes
         legality = c.call("check", data_b64=tr["decrypted_b64"], **self._as_title())
         if legality.get("result") == "refuse":
@@ -273,7 +294,7 @@ class TradeService:
             save_path = str(a.boxes.path_for(save)) if save is not None and not capture else None
             c = a.checker.get()
             party = base64.b64decode(tr["encrypted_party_b64"])
-            if len(party) != messages.RECORD_SIZE:
+            if len(party) != titles.get(title).record_size:
                 raise TradeError("trade.offer_damaged")
             details = c.call("read_record", data_b64=tr["decrypted_b64"], **self._as_title())
             label = {k: details.get(k) for k in ("species", "form", "nickname", "level", "star", "giant", "plusminus_name")}
@@ -282,7 +303,7 @@ class TradeService:
                                  check=self._check, valid_record=self._valid, deliver=lambda r: self._deliver(save_path, r),
                                  keep_unconfirmed=self._keep_unconfirmed, captured=self._captured)
             self.current = runner.TradeRunner(a.radio, sec, hooks, runner.Offer(party, label, capture=capture),
-                                              card, self._identity(), title=title)
+                                              card, self._identity(), title=title, player=self._player(save, capture))
             self._source = dict(source, save=save)
             for line, values in self._card_lines:    # the card's checks stay above the trade steps
                 self.current._log(line, **values)
@@ -355,10 +376,12 @@ class TradeService:
         creature's original owner."""
         if card is None:
             return {"ok": False, "why": "profile.no_card"}
+        title = getattr(self, "_record_title", "paris")
+        if isinstance(card, dict):
+            return self._captured_player(card, title)
         tr = self._record(record)
         if not tr.get("checksum_ok"):
             return {"ok": False, "why": "profile.damaged"}
-        title = getattr(self, "_record_title", "paris")
         owner = self.app.checker.get().call("record_owner", data_b64=tr["decrypted_b64"], **self._as_title())
         id32, name = card
         if int(owner.get("id32", -1)) != id32 or str(owner.get("owner_name") or "") != name:
@@ -371,6 +394,25 @@ class TradeService:
                 **keep, "star_item": old.get("star_item") is True, "source": "trade"}, title)
         except profile.ProfileError as e:
             return {"ok": False, "why": e.code}
+        log.info("player profile for %s taken from a capture trade", title)
+        return {"ok": True, "profile": stored, "title": title}
+
+    def _captured_player(self, card: dict, title: str) -> dict:
+        """The two Honshu titles: the console's game sends its own player record before anything
+        else (name, both halves of the id, gender), so the capture trade reads no creature. The
+        name comes in the game's letters; the checker reads it as text."""
+        if title not in profile.HONSHU:
+            return {"ok": False, "why": "profile.no_card"}
+        try:
+            raw = bytes(card["name_raw"])
+            name = str(self.app.checker.get().call("game_name", title=title, raw_b64=_b64(raw)).get("name") or "")
+            stored = profile.save(self.app.data.root, {
+                "owner_name": name, "id32": int(card["id32"]), "gender": card.get("gender"),
+                "language": card.get("language"), "source": "trade"}, title)
+        except profile.ProfileError as e:
+            return {"ok": False, "why": e.code}
+        except (KeyError, TypeError, ValueError):
+            return {"ok": False, "why": "profile.damaged"}
         log.info("player profile for %s taken from a capture trade", title)
         return {"ok": True, "profile": stored, "title": title}
 
@@ -417,6 +459,9 @@ class TradeService:
                 raise SaveError("save_unlinked", "the save this trade started from is no longer linked")
             r = a.saves.add_record(save, stored, accept_warnings=True, received=True)
             out.update(boxed=True, box=r["box"], slot=r["slot"])
+            evo = r.get("trade_evolution")
+            if isinstance(evo, dict) and evo.get("evolved"):
+                out["evolved_to"] = int(evo["to"])
         except CheckerError as e:
             out["why"] = f"checker.{e.code}"
         except Exception as e:                             # the file stays; the result says why

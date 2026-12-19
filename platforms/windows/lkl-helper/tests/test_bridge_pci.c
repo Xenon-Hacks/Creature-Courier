@@ -62,15 +62,73 @@ static void wait_hits(int n)
     }
 }
 
-int main(void)
+/* Kernel RAM handed over in pieces: one run of addresses for the kernel, a card address per
+ * piece. The mock puts the pieces in reverse order with gaps for the card, the last two next to
+ * each other. */
+static void test_ram_in_pieces(void)
 {
     struct ccb_backend *be = ccb_mock_open(0x14c3, 0x0616, 1 << 20);
+    const unsigned long piece = (unsigned long)CCB_RAM_PIECE, size = 64ul << 20;
+    const unsigned n = (unsigned)(size / piece);
+    struct lkl_pci_dev *d;
+    uint8_t *ram;
+    unsigned long long first, a, b;
+    unsigned i;
+
+    ccb_mock_ram_in_pieces(be, 1);
+    CHECK(ccb_pci_attach(be) == 0);
+    ram = ccb_page_alloc(size);
+    CHECK(ram != NULL);
+    d = ccb_pci_ops.add("bridge", ram, size);
+    CHECK(d != NULL);
+    if (!ram || !d) return;
+    memset(ram, 0x5a, size);                                 /* all of it is real memory */
+    first = ccb_pci_ops.map_page(d, ram, 4096);
+    CHECK(first != 0);
+    for (i = 0; i + 2 < n; i++) {                            /* each piece: its own card address */
+        a = ccb_pci_ops.map_page(d, ram + i * piece, 4096);
+        b = ccb_pci_ops.map_page(d, ram + (i + 1) * piece, 4096);
+        CHECK(a != 0 && b != 0 && b != a + piece);           /* not next to each other for the card */
+        CHECK(ccb_pci_ops.map_page(d, ram + i * piece + 0x12345, 100) == a + 0x12345);
+        CHECK(ccb_pci_ops.map_page(d, ram + i * piece, piece) == a);              /* a whole piece */
+        CHECK(ccb_pci_ops.map_page(d, ram + (i + 1) * piece - 8, 16) == 0);       /* across a gap: refused */
+    }
+    a = ccb_pci_ops.map_page(d, ram + (n - 2) * piece, 4096);
+    b = ccb_pci_ops.map_page(d, ram + (n - 1) * piece, 4096);
+    CHECK(b == a + piece);                                   /* these two are neighbours for the card too */
+    CHECK(ccb_pci_ops.map_page(d, ram + (n - 1) * piece - 8, 16) == a + piece - 8);
+    CHECK(ccb_pci_ops.map_page(d, ram + size - 8, 16) == 0);                      /* past the end */
+    CHECK(ccb_pci_ops.map_page(d, ram + size - 16, 16) == b + piece - 16);
+    ccb_pci_ops.remove(d);
+    ccb_pci_detach();
+    /* a backend that cannot do pieces right now: one block, as before */
+    CHECK(ccb_pci_attach(be) == 0);
+    ccb_mock_ram_in_pieces(be, 0);
+    ram = ccb_page_alloc(8ul << 20);
+    CHECK(ram != NULL);
+    d = ccb_pci_ops.add("bridge", ram, 8ul << 20);
+    CHECK(d != NULL);
+    if (d) {
+        a = ccb_pci_ops.map_page(d, ram, 4096);
+        CHECK(a != 0 && ccb_pci_ops.map_page(d, ram + piece - 8, 16) == a + piece - 8);
+        ccb_pci_ops.remove(d);
+    }
+    ccb_pci_detach();
+    be->close(be->ctx);
+}
+
+int main(void)
+{
+    struct ccb_backend *be;
     struct lkl_pci_dev *d;
     uint8_t *ram;
     uint32_t v32 = 0;
     uint16_t v16 = 0;
     uint8_t v8 = 0;
     int irqs[2] = { 42, 0 };
+
+    test_ram_in_pieces();
+    be = ccb_mock_open(0x14c3, 0x0616, 1 << 20);
 
     CHECK(ccb_pci_ops.add("x", NULL, 0) == NULL);           /* not attached */
     CHECK(ccb_pci_attach(be) == 0);

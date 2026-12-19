@@ -19,7 +19,8 @@ between two consoles. No internet connection, no account, no server in between.
 Around that sits a full toolbox for your save: browse your boxes, check every
 creature, make new ones the way the game would, and keep copies of what matters.
 
-**Supported titles:** Paris (2025) and United Kingdom - Claymore (2019). More titles are planned.
+**Supported titles:** Paris (2025), United Kingdom - Claymore (2019), Honshu - Konoha (2025)
+and Honshu - Rekka (2025). Pick the title at the top left. More titles are planned.
 
 > Not affiliated with, endorsed or sponsored by any game publisher or console
 > maker. No game files, keys, saves or copyrighted assets are included. You
@@ -29,12 +30,13 @@ creature, make new ones the way the game would, and keep copies of what matters.
 
 | | |
 |---|---|
-| **Trade** | Send a creature from your save to your console and receive one back, over local wireless. Trade one, or queue up a whole selection and send them one by one. Stop at any time; nothing is lost if a trade breaks off. |
+| **Trade** | Send a creature from your save to your console and receive one back, over local wireless. Trade one, or queue up a whole selection and send them one by one. Stop at any time; nothing is lost if a trade breaks off. In Honshu, a creature that evolves by trading evolves when it arrives, as in the game. |
 | **Boxes** | See every box and your party. Search and filter by ★, giant, gender, +/-, level, ball, ability, perfect genes, original owner or legality. Sort, pick ranges, and work with the keyboard alone if you like. |
 | **Legality report** | Checks every creature in your save and tells you which ones the game would refuse and why. Nothing in your save is changed. |
-| **Generator** | Pick a species number and one of its encounters, choose what you want (★, +/-, genes, level, ball and more), and get a creature made the way the game makes it. You see the odds, and every result is checked before it can go anywhere. |
+| **Generator** | Pick a species number and one of its encounters, choose what you want (★, +/-, genes, level, ball and more), and get a creature made the way the game makes it. You see the odds, and every result is checked before it can go anywhere. In Honshu, every made creature is also rebuilt the way the game writes it and compared byte for byte, and creatures you can meet only once per save need that save. |
 | **Cards** | Add your own event card files. Each card is verified as genuine before it is accepted, and its gift can then be sent to your game. |
 | **Release and put back** | Release creatures from your save in bulk. Your save is backed up first and every released creature is kept, so you can put it back later. |
+| **Player profile** | No save at hand? Make one trade with your console and the app takes your player details from it, so you can make creatures for yourself without linking a save. Each title keeps its own. |
 | **Records** | Keep copies of single creatures in your own data folder. The originals stay where they are. |
 | **Wi-Fi check** | Tells you in plain words whether this PC's Wi-Fi card can trade, before you try. |
 | **Nine languages** | English, Deutsch, Español, Français, Italiano, 日本語, 한국어, 简体中文, 繁體中文. |
@@ -64,8 +66,10 @@ a trade ends.
 - Your own files, linked once on the **My files** page (or in the Installer):
   - your console's keys file,
   - the game's executable from your own copy,
-  - your save,
+  - your save (or a player profile, see above),
   - the three local wireless values. The app names each one; you supply them.
+  - for Honshu, its room passphrase. The app finds it in your own copy of the game,
+    or you can paste it on **My files**.
 - Optional: a music track of your own. A built-in theme plays otherwise.
 
 Creature Courier never changes, moves or deletes the files you link. Keys and

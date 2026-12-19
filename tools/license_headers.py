@@ -42,7 +42,7 @@ PATHS: list[tuple[str, str]] = [
 # Files that cannot carry a comment, or that are licence texts / generated / data.
 SKIP = [
     "LICENSE", "LICENSES/*", "THIRD_PARTY_NOTICES.md", "README.md", "AGENTS.md", "CLAUDE.md",
-    "*.json", "*.png", "*.ico", "*.ogg", "*.mp3", "*.wav", "*.bin",
+    "*.json", "*.json.gz", "*.png", "*.ico", "*.ogg", "*.mp3", "*.wav", "*.bin",
     "tools/private-strings.sha256", "platforms/stick/boot/README.txt",
 ]
 

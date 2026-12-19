@@ -24,6 +24,12 @@ void ccb_pci_detach(void);
 void *ccb_page_alloc(unsigned long size);
 void ccb_page_free(void *addr, unsigned long size);
 
+/* Kernel RAM comes from the bridge in pieces of this size when the backend can do that. It is
+ * the kernel's largest block of pages (order 10 of 4 KiB pages), and the pieces start on
+ * multiples of it, so nothing the kernel hands a driver for DMA ever lies across two pieces. */
+#define CCB_RAM_PIECE (4ull << 20)
+#define CCB_RAM_MAX_PIECES 32
+
 /* Expected device: refuse anything that isn't this (from the allow-list). */
 #define CCB_EXPECT_VENDOR 0x14c3
 

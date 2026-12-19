@@ -110,6 +110,106 @@ static int w_dma_alloc(void *ctx, uint64_t size, uint32_t flags, CCB_DMA_ALLOC_O
     return 0;
 }
 
+/* ---- kernel RAM in pieces -------------------------------------------------------------------
+ * Each piece is its own DMA_ALLOC, and the driver maps a piece at the lowest free run of
+ * addresses of this process that is big enough. So that the pieces come to lie one after the
+ * other, a free run for all of them is found first (starting on a multiple of the piece size)
+ * and every lower gap a piece would fit into is reserved for the duration. Each piece's address
+ * is then checked: one that came to lie somewhere else is given back, that place is reserved
+ * too, and the piece is asked for again. Nothing is assumed that is not checked. */
+#define CCB_GRAIN 0x10000u          /* Windows hands out address space in 64 KiB steps */
+#define CCB_MAX_PLUGS 512
+
+static void w_dma_free(struct winbe *w, uint64_t handle)
+{
+    CCB_DMA_FREE_IN fr;
+    memset(&fr, 0, sizeof fr);
+    fr.handle = handle;
+    fr.flags = CCB_DMA_FREE_QUIESCED;               /* never given to the card */
+    ioctl_sync(w, IOCTL_CCB_DMA_FREE, &fr, sizeof fr, NULL, 0);
+}
+
+/* Reserve the free run of addresses around `at`, as far as it lies below `limit`. */
+static int plug(void **plugs, unsigned *n, uintptr_t at, uintptr_t limit)
+{
+    MEMORY_BASIC_INFORMATION mbi;
+    uintptr_t s, e;
+    if (*n >= CCB_MAX_PLUGS || !VirtualQuery((void *)at, &mbi, sizeof mbi) || mbi.State != MEM_FREE)
+        return -1;
+    s = ((uintptr_t)mbi.BaseAddress + CCB_GRAIN - 1) & ~(uintptr_t)(CCB_GRAIN - 1);
+    e = (uintptr_t)mbi.BaseAddress + mbi.RegionSize;
+    if (e > limit) e = limit;
+    e &= ~(uintptr_t)(CCB_GRAIN - 1);
+    if (e <= s || !VirtualAlloc((void *)s, e - s, MEM_RESERVE, PAGE_NOACCESS))
+        return -1;
+    plugs[(*n)++] = (void *)s;
+    return 0;
+}
+
+static int w_dma_alloc(void *ctx, uint64_t size, uint32_t flags, CCB_DMA_ALLOC_OUT *out);
+
+static int w_ram_alloc(void *ctx, uint64_t piece, unsigned count, void **va, uint64_t *dev)
+{
+    struct winbe *w = W(ctx);
+    static void *plugs[CCB_MAX_PLUGS];
+    uint64_t handles[64];
+    unsigned nplugs = 0, got = 0, moved = 0, i;
+    SIZE_T total = (SIZE_T)(piece * count);
+    MEMORY_BASIC_INFORMATION mbi;
+    uintptr_t base, a;
+    uint8_t *r;
+    int rc = -1;
+
+    if (count == 0 || count > 64 || piece == 0 || piece % CCB_GRAIN || (piece & (piece - 1)))
+        return -1;
+    r = VirtualAlloc(NULL, total + (SIZE_T)piece, MEM_RESERVE, PAGE_NOACCESS);
+    if (!r) {
+        ccb_log("bridge: no free run of %lu MB of addresses in this process\n", (unsigned long)(total >> 20));
+        return -1;
+    }
+    base = ((uintptr_t)r + (uintptr_t)piece - 1) & ~((uintptr_t)piece - 1);
+    VirtualFree(r, 0, MEM_RELEASE);
+    /* every gap below `base` that a piece would fit into */
+    for (a = CCB_GRAIN; a < base && VirtualQuery((void *)a, &mbi, sizeof mbi); a = (uintptr_t)mbi.BaseAddress + mbi.RegionSize) {
+        uintptr_t s = ((uintptr_t)mbi.BaseAddress + CCB_GRAIN - 1) & ~(uintptr_t)(CCB_GRAIN - 1);
+        uintptr_t e = (uintptr_t)mbi.BaseAddress + mbi.RegionSize;
+        if (e > base) e = base;
+        if (mbi.State == MEM_FREE && e > s && e - s >= piece && plug(plugs, &nplugs, s, base) != 0)
+            goto out;
+        if (mbi.RegionSize == 0) break;
+    }
+    while (got < count) {
+        CCB_DMA_ALLOC_OUT out;
+        uintptr_t want = base + (uintptr_t)(got * piece);
+        if (w_dma_alloc(ctx, piece, CCB_DMA_32BIT, &out) != 0) {
+            ccb_log("bridge: piece %u of %u of card-visible memory was refused (Windows error %lu)\n",
+                    got, count, GetLastError());
+            goto out;
+        }
+        if ((uintptr_t)out.user_va == want) {
+            handles[got] = out.handle;
+            dev[got] = out.device_address;
+            got++;
+            continue;
+        }
+        w_dma_free(w, out.handle);
+        /* lower than wanted: a gap that was missed, take it and ask again. Higher: the wanted
+         * place is no longer free (another thread took it), so this run of addresses is lost. */
+        if ((uintptr_t)out.user_va > want || ++moved > 64 || plug(plugs, &nplugs, (uintptr_t)out.user_va, base) != 0) {
+            ccb_log("bridge: piece %u came to lie at 0x%llx, not at 0x%llx\n", got,
+                    (unsigned long long)out.user_va, (unsigned long long)want);
+            goto out;
+        }
+    }
+    *va = (void *)base;
+    rc = 0;
+out:
+    if (rc != 0)
+        for (i = 0; i < got; i++) w_dma_free(w, handles[i]);
+    for (i = 0; i < nplugs; i++) VirtualFree(plugs[i], 0, MEM_RELEASE);
+    return rc;
+}
+
 static int w_irq_enable(void *ctx, int on)
 {
     CCB_ON_OFF in = { (uint32_t)!!on, 0 };
@@ -210,7 +310,8 @@ struct ccb_backend *ccb_win_open(char *err, unsigned errlen)
     }
     w->dev = h;
     w->be = (struct ccb_backend){ w, w_get_info, w_map_bar, w_cfg_read, w_cfg_write, w_set_bus_master,
-                                  w_dma_alloc, w_irq_enable, w_wait_irq, w_cancel_wait, w_reset, w_close };
+                                  w_dma_alloc, w_irq_enable, w_wait_irq, w_cancel_wait, w_reset, w_close,
+                                  w_ram_alloc };
     return &w->be;
 }
 #endif /* _WIN32 */

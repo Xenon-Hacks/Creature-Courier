@@ -122,7 +122,40 @@ class FeatureTests(unittest.TestCase):
         self.assertEqual(st["trade"].missing, [])
 
 
+def old_record(scrambled: bool, size: int = records.OLD_STORED_SIZE) -> bytes:
+    """A made-up record of the older layout, unscrambled or as the game keeps it."""
+    b = bytearray(size)
+    struct.pack_into("<II", b, 0, 0x89ABCDEF, 0x0A9E7AB7)
+    for i in range(12):
+        struct.pack_into("<I", b, 0x20 + 4 * i, (0x01010101 * (i + 3)) & 0xFFFFFFFF)
+    words = struct.unpack_from("<24H", b, 0x20)
+    struct.pack_into("<H", b, 0x1C, sum(words) & 0xFFFF)
+    if scrambled:
+        key = 0x89ABCDEF ^ 0x0A9E7AB7
+        for i in range(12):
+            w = struct.unpack_from("<I", b, 0x20 + 4 * i)[0]
+            struct.pack_into("<I", b, 0x20 + 4 * i, w ^ key)
+    return bytes(b)
+
+
 class RecordTests(Tmp):
+    def test_older_layout_summary(self):
+        for scrambled in (False, True):
+            for size in records.OLD_SIZES:
+                s = records.summarize("x.pk3", old_record(scrambled, size))
+                self.assertTrue(s.checksum_ok, (scrambled, size))
+                self.assertIsNone(s.species_number)            # the checker reads it
+                self.assertEqual(s.encryption_constant, "89ABCDEF")
+        bad = bytearray(old_record(True)); bad[0x30] ^= 1
+        self.assertFalse(records.summarize("y.pk3", bytes(bad)).checksum_ok)
+
+    def test_store_names_the_older_layout_by_its_size(self):
+        st = records.RecordStore(self.tmp)
+        self.assertTrue(st.import_bytes("mine.pk3", old_record(True))["stored_as"].endswith(".pk3"))
+        self.assertTrue(st.import_bytes("misnamed.pa9", old_record(False, records.OLD_PARTY_SIZE))["stored_as"].endswith(".pk3"))
+        self.assertTrue(st.import_bytes("wrong.pk3", synthetic_record())["stored_as"].endswith(".pa9"))
+        self.assertEqual(len(st.list()), 3)
+
     def test_summary(self):
         s = records.summarize("x.pa9", synthetic_record(25))
         self.assertTrue(s.checksum_ok)

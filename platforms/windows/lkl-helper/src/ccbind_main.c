@@ -22,6 +22,19 @@
 int main(int argc, char **argv)
 {
     char err[256] = {0};
+    /* One switch of the card's driver at a time on this PC. Without this a restore that is
+     * still waiting for Windows could finish after the next attach had written its journal, and
+     * delete that journal: the card then sat on the bridge driver with nothing to restore it from
+     * (seen on hardware, 2026-12-18). The lock is held until this process ends. */
+    HANDLE lock = CreateMutexA(NULL, FALSE, "Global\\CreatureCourierBind");
+    if (lock) {
+        DWORD w = WaitForSingleObject(lock, 100000);
+        if (w != WAIT_OBJECT_0 && w != WAIT_ABANDONED) {
+            fputs("another switch of the Wi-Fi driver is still running\n", stdout);
+            fflush(stdout);
+            return 1;
+        }
+    }
     if (argc == 2 && !strcmp(argv[1], "restore")) {
         if (ccbind_restore_native(err, sizeof err) == 0) return 0;
     } else if (argc == 2 && !strcmp(argv[1], "attach")) {

@@ -36,7 +36,7 @@ FEATURES: tuple[Feature, ...] = (
     Feature("home"),
     Feature("languages"),
     Feature("music"),
-    Feature("records", implemented=True),           # view/import .pa9 files
+    Feature("records", implemented=True),           # view/import record files
     Feature("wonder_cards_browse"),
     Feature("help"),
     Feature("wifi_check"),

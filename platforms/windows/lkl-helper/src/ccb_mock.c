@@ -118,6 +118,28 @@ static int m_dma_alloc(void *ctx, uint64_t size, uint32_t flags, CCB_DMA_ALLOC_O
     return 0;
 }
 
+/* Kernel RAM in pieces: one block for the CPU; for the card the pieces lie in reverse order with
+ * gaps, except the last two, which are next to each other (so both cases can be tested). */
+static int m_ram_alloc(void *ctx, uint64_t piece, unsigned count, void **va, uint64_t *dev)
+{
+    struct mock *m = M(ctx);
+    uint64_t size = piece * count;
+    unsigned i;
+    void *p;
+    if (count < 2 || piece == 0 || piece % 4096 || m->dma_used + size > MOCK_POOL_LIMIT || m->dma_count >= 16)
+        return -1;
+    p = calloc(1, (size_t)size + 4096);
+    if (!p)
+        return -1;
+    m->dma_blocks[m->dma_count++] = p;
+    *va = (void *)(((uintptr_t)p + 4095) & ~(uintptr_t)4095);
+    for (i = 0; i < count; i++)
+        dev[i] = MOCK_DMA_BASE + (uint64_t)(count - 1 - i) * piece * 2;
+    dev[count - 1] = dev[count - 2] + piece;
+    m->dma_used += size;
+    return 0;
+}
+
 static int m_irq_enable(void *ctx, int on)
 {
     struct mock *m = M(ctx);
@@ -195,7 +217,7 @@ struct ccb_backend *ccb_mock_open(uint16_t vendor, uint16_t device, uint64_t bar
     pthread_mutex_init(&m->lock, NULL);
     pthread_cond_init(&m->cond, NULL);
     m->be = (struct ccb_backend){ m, m_get_info, m_map_bar, m_cfg_read, m_cfg_write, m_set_bus_master,
-                                  m_dma_alloc, m_irq_enable, m_wait_irq, m_cancel_wait, m_reset, m_close };
+                                  m_dma_alloc, m_irq_enable, m_wait_irq, m_cancel_wait, m_reset, m_close, NULL };
     return &m->be;
 }
 
@@ -216,6 +238,11 @@ uint8_t *ccb_mock_bar(struct ccb_backend *be, uint32_t bar)
 const uint8_t *ccb_mock_cfg(struct ccb_backend *be)
 {
     return M(be->ctx)->cfg;
+}
+
+void ccb_mock_ram_in_pieces(struct ccb_backend *be, int on)
+{
+    be->ram_alloc = on ? m_ram_alloc : NULL;
 }
 
 uint32_t ccb_mock_command(struct ccb_backend *be)

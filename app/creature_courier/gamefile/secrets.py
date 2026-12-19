@@ -27,8 +27,10 @@ from . import keysearch, program
 
 GAME_KEY = "game_key"
 PASSPHRASE = "passphrase"
+USER_PASSPHRASE = "user_passphrase"   # one the user pasted on My files (a title whose file does not carry it as text)
 PMK_FORM = "pmk_form"
-JOIN_NEXT = "join_next_v2"   # v2: passphrase order changed (r16); older positions mean nothing
+BUILT_PASSPHRASES = "built_passphrases_v1"   # what the code scan found (may be none); v1 = the scan's rules
+JOIN_NEXT = "join_next_v3"   # v3: passphrases found in the code come first; older positions mean nothing
 VERSION_OK = "version_ok"    # the game version of a console this file's key was proved against
 
 
@@ -68,14 +70,54 @@ class GameSecrets:
         self.cache.put(self.build_id, VERSION_OK, label.encode("ascii"))
 
     # ---- passphrase and the join form
+    def built_passphrases(self) -> list[bytes]:
+        """Passphrase candidates the program writes into a buffer as plain bytes (keysearch).
+        The scan reads the whole code segment, so its result is kept with the file's other
+        values in the user's own cache and the scan runs once per game file."""
+        kept = self.cache.get(self.build_id, BUILT_PASSPHRASES)
+        if kept is not None and len(kept) % keysearch.PASSPHRASE_LEN == 0:
+            return [kept[i:i + keysearch.PASSPHRASE_LEN] for i in range(0, len(kept), keysearch.PASSPHRASE_LEN)]
+        found = self._scan_built()
+        self.cache.put(self.build_id, BUILT_PASSPHRASES, b"".join(found))
+        return found
+
+    def _scan_built(self) -> list[bytes]:
+        assert self._program is not None
+        try:
+            parts = {name: (self._program.segments[name].memory_offset, self._program.segment(name))
+                     for name in program.SEGMENTS}
+        except program.ProgramFileError as e:
+            raise GameFileError(f"the game file could not be read: {e}") from None
+        image = bytearray(max(at + len(data) for at, data in parts.values()))
+        for at, data in parts.values():
+            image[at:at + len(data)] = data
+        span = {name: (at, at + len(data)) for name, (at, data) in parts.items()}
+        return keysearch.built_passphrase_candidates(bytes(image), span["text"], span["rodata"])
+
     def join_candidates(self) -> list[tuple[bytes, str]]:
-        """Every (passphrase, PMK form) pair in the order to try: the proven one first."""
+        """Every (passphrase, PMK form) pair in the order to try: the proven one first, then any
+        the user pasted (across every form, since a pasted value says nothing about its form),
+        then the ones found in the file."""
         out: list[tuple[bytes, str]] = []
+        # A passphrase the program hands over as plain bytes instead of a string comes ahead of
+        # the strings: there are few of them, and a file that has one rarely has the other kind.
+        for p in self.built_passphrases():
+            for form in crypto.PMK_FORMS:
+                out.append((p, form))
         for seg in self._load():
             for p in keysearch.passphrase_candidates(seg):
                 for form in crypto.PMK_FORMS:
                     if (p, form) not in out:
                         out.append((p, form))
+        # a pasted passphrase: a title whose file does not carry it as a plain string, so the
+        # file scan above cannot find it. Try it with each form, ahead of the scanned ones.
+        pasted = self.cache.get(self.build_id, USER_PASSPHRASE)
+        if pasted:   # empty means cleared
+            for form in reversed(crypto.PMK_FORMS):
+                pair = (pasted, form)
+                if pair in out:
+                    out.remove(pair)
+                out.insert(0, pair)
         known = self.cache.get(self.build_id, PASSPHRASE)
         form_b = self.cache.get(self.build_id, PMK_FORM)
         if known is not None and form_b is not None:
@@ -172,3 +214,37 @@ def checked_version(executable: Path, cache: keysearch.KeyCache) -> str | None:
     bid = build_id_of(executable)
     v = cache.get(bid, VERSION_OK) if bid else None
     return v.decode("ascii", "replace") if v else None
+
+
+import re as _re  # noqa: E402
+
+_HEX = _re.compile(r"^[0-9a-f]+$")
+
+
+def set_user_passphrase(executable: Path, cache: keysearch.KeyCache, value: str) -> str | None:
+    """Stores the room passphrase the user pasted for this game file (titles whose file does not
+    carry it as a plain string). Kept in the user's own key cache, keyed to the file, never in
+    this project. Returns an i18n error key, or None when stored."""
+    bid = build_id_of(executable)
+    if not bid:
+        return "localkeys.unknown"
+    v = _re.sub(r"[\s:-]", "", value or "").lower()
+    if v.startswith("0x"):
+        v = v[2:]
+    if not v or not _HEX.match(v):
+        return "localkeys.not_hex"
+    if len(v) % 2 or not 1 <= len(v) // 2 <= 64:
+        return "gamepass.wrong_size"
+    cache.put(bid, USER_PASSPHRASE, bytes.fromhex(v))
+    return None
+
+
+def has_user_passphrase(executable: Path, cache: keysearch.KeyCache) -> bool:
+    bid = build_id_of(executable)
+    return bool(bid) and bool(cache.get(bid, USER_PASSPHRASE))   # empty bytes means cleared
+
+
+def clear_user_passphrase(executable: Path, cache: keysearch.KeyCache) -> None:
+    bid = build_id_of(executable)
+    if bid:
+        cache.put(bid, USER_PASSPHRASE, b"")

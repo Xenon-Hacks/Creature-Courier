@@ -157,5 +157,107 @@ class GameKeyProof(unittest.TestCase):
         self.assertEqual(keysearch.prove(keysearch.candidates(rodata), verify), game_key)
 
 
+# ---- a passphrase handed over as plain bytes. The tiny programs below are written here with the
+# processor's public instruction layout; every number in them is made up at test time.
+def _words(*ws):
+    return b"".join(w.to_bytes(4, "little") for w in ws)
+
+
+def _number(reg, value):              # move a 64-bit number into a register, 16 bits at a time
+    return [0xD2800000 | ((value & 0xFFFF) << 5) | reg] + \
+           [0xF2800000 | (hw << 21) | (((value >> (16 * hw)) & 0xFFFF) << 5) | reg for hw in (1, 2, 3)]
+
+
+def _store(reg, off, base=31):        # 8 bytes at base + off (off a multiple of 8)
+    return 0xF9000000 | ((off // 8) << 10) | (base << 5) | reg
+
+
+def _store_at(reg, off, base):        # 8 bytes at base + off (any small off)
+    return 0xF8000000 | ((off & 0x1FF) << 12) | (base << 5) | reg
+
+
+def _byte(value, off, reg=8):         # one byte with this value at the stack pointer + off
+    return [0x52800000 | (value << 5) | reg, 0x39000000 | (off << 10) | (31 << 5) | reg]
+
+
+RETURN = 0xD65F03C0
+
+
+class BuiltPassphrase(unittest.TestCase):
+    def setUp(self):
+        self.secret = os.urandom(64)
+        while len(set(self.secret)) < 50:
+            self.secret = os.urandom(64)
+        self.parts = [int.from_bytes(self.secret[i:i + 8], "little") for i in range(0, 64, 8)]
+
+    def find(self, code, constants=b""):
+        image = code + constants
+        return keysearch.built_passphrase_candidates(image, (0, len(code)), (len(code), len(image)))
+
+    def test_numbers_in_the_code_with_the_size_behind_them(self):
+        ws = []
+        for i, part in enumerate(self.parts):
+            ws += _number(9, part) + [_store(9, 0x40 + 8 * i)]
+        code = _words(*ws, *_byte(64, 0x80), RETURN)
+        self.assertEqual(self.find(code), [self.secret])
+
+    def test_bytes_copied_from_the_constants_into_a_buffer_named_two_ways(self):
+        # the buffer is filled through a second register that points into the stack; its size is
+        # written through the stack pointer itself
+        n_code = 4 * (2 + 4 * 3 + 2 + 1)
+        code = [0x10000000 | (((n_code - 4) >> 2) << 5) | 8]        # the address of the constants, from here
+        code = [0x910143F7] + code                                   # x23 = stack pointer + 0x50
+        code[1] = 0x10000000 | (((n_code - 4) >> 2) << 5) | 8
+        for i in range(4):                                           # two numbers at a time
+            code += [0xA9400000 | (((2 * i) & 0x7F) << 15) | (10 << 10) | (8 << 5) | 9,
+                     _store_at(9, 5 + 16 * i, 23), _store_at(10, 13 + 16 * i, 23)]
+        code += _byte(64, 0x50 + 5 + 64) + [RETURN]
+        self.assertEqual(len(code) * 4, n_code)
+        self.assertEqual(self.find(_words(*code), self.secret), [self.secret])
+
+    def test_nothing_without_the_size_or_when_it_is_not_random(self):
+        ws = []
+        for i, part in enumerate(self.parts):
+            ws += _number(9, part) + [_store(9, 0x40 + 8 * i)]
+        self.assertEqual(self.find(_words(*ws, RETURN)), [])                      # no size behind it
+        self.assertEqual(self.find(_words(*ws, *_byte(32, 0x80), RETURN)), [])    # another size
+        dull = []
+        for i in range(8):
+            dull += _number(9, 0x0101010101010101 * (i + 1)) + [_store(9, 0x40 + 8 * i)]
+        self.assertEqual(self.find(_words(*dull, *_byte(64, 0x80), RETURN)), [])  # eight different bytes only
+        split = ws[:20] + [RETURN] + ws[20:] + _byte(64, 0x80) + [RETURN]         # two separate stretches of code
+        self.assertEqual(self.find(_words(*split)), [])
+        lost = ws[:4] + [0xAA0103E9] + ws[4:] + _byte(64, 0x80) + [RETURN]        # a register changed by something else
+        self.assertEqual(self.find(_words(*lost)), [])
+
+    def test_game_secrets_try_it_first_and_scan_once(self):
+        from creature_courier.gamefile import secrets
+        ws = []
+        for i, part in enumerate(self.parts):
+            ws += _number(9, part) + [_store(9, 0x40 + 8 * i)]
+        text = _words(*ws, *_byte(64, 0x80), RETURN)
+        text += bytes(-len(text) % 0x1000)
+        plain = bytes(range(0x30, 0x70))                                          # a 64-character string, as before
+        with tempfile.TemporaryDirectory() as d:
+            exe = Path(d) / "main"
+            exe.write_bytes(program.build({"text": text, "rodata": b"\0" + plain + b"\0" * 63, "data": b"\0" * 64},
+                                          build_id=b"\x51" * 32))
+            cache = keysearch.KeyCache(Path(d) / "keys.json")
+            sec = secrets.GameSecrets(exe, cache)
+            self.assertEqual([p for p, form in sec.join_candidates()], [self.secret, plain])
+            calls = []
+            real = keysearch.built_passphrase_candidates
+            keysearch.built_passphrase_candidates = lambda *a, **k: calls.append(1) or real(*a, **k)
+            try:
+                again = secrets.GameSecrets(exe, cache)
+                self.assertEqual([p for p, form in again.join_candidates()], [self.secret, plain])
+            finally:
+                keysearch.built_passphrase_candidates = real
+            self.assertEqual(calls, [])                                           # kept from the first scan
+            # a pasted one still goes ahead of everything found in the file
+            self.assertIsNone(secrets.set_user_passphrase(exe, cache, "ab" * 64))
+            self.assertEqual(secrets.GameSecrets(exe, cache).join_candidates()[0][0], b"\xab" * 64)
+
+
 if __name__ == "__main__":
     unittest.main()

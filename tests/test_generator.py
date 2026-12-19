@@ -88,8 +88,17 @@ class GeneratorApi(unittest.TestCase):
         st, r = self.req("GET", "/api/generator/pending")
         self.assertIsNone(r["pending"])
 
+        self.assertNotIn("exact", g)
         st, g2 = self.req("POST", "/api/generator/generate", {"save": 0, "species": 3, "encounter": 1})
         self.assertEqual(st, 200, g2)
+        # A title that searches every number says the ask did not exist and keeps the nearest one.
+        self.assertIs(g2["exact"], False)
+        self.assertEqual(g2["nearest"]["genes"], [28, 9, 31, 31, 31, 31])
+        self.assertEqual(len(g2["runner_ups"]), 1)
+        self.assertEqual(g2["order"], "ordinary")
+        # Its second check is kept with the result for the page; a title without one has none.
+        self.assertEqual(g2["own"], {"result": "pass", "bytes": 80, "order": "ordinary"})
+        self.assertNotIn("own", g)
         st, r = self.req("POST", "/api/generator/discard", {})
         self.assertEqual(r["state"], "discarded")
         st, r = self.req("GET", "/api/generator/history")

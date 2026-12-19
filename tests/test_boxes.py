@@ -98,6 +98,8 @@ class BoxesApi(unittest.TestCase):
         self.assertEqual(st, 400)
         st, leg = self.req("POST", "/api/boxes/check", {"save": 0, "box": 0, "slot": 5})
         self.assertEqual((st, leg["result"]), (200, "refuse"))
+        st, leg = self.req("POST", "/api/boxes/check", {"save": 0, "box": 0, "slot": 0})
+        self.assertEqual((st, leg["result"], leg["own"]["result"], leg["own"]["bytes"]), (200, "pass", "pass", 80))
         st, party = self.req("GET", "/api/boxes/party?save=0")
         self.assertEqual(len(party["slots"]), 2)
 

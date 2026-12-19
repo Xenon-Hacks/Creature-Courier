@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import os
+import struct
 from pathlib import Path
 from typing import Callable, Iterable, Iterator
 
@@ -102,6 +103,142 @@ def passphrase_candidates(segment: bytes, length: int = PASSPHRASE_LEN) -> list[
         group = 0 if alnum and _mixed(x) else 1 if alnum else 2
         return (group, -len(set(x)), x)
     return sorted(found, key=rank)
+
+
+def built_passphrase_candidates(image: bytes, code: tuple[int, int], constants: tuple[int, int],
+                                length: int = PASSPHRASE_LEN) -> list[bytes]:
+    """Passphrases that the program does not keep as a string but hands over as plain bytes: runs
+    of `length` bytes that one stretch of straight-line code writes into one buffer, with the
+    buffer's size (`length`) written as a byte right behind it. The bytes come from numbers held
+    in the instructions themselves or read from the program's constant data. Found by following,
+    instruction by instruction, which registers hold a known number or a place on the stack, and
+    which known numbers are stored next to each other (the public 64-bit instruction set of the
+    console's processor: move-number, keep-part, address-of, add-number, load and store).
+
+    `image` is the program as it sits in memory; `code` and `constants` are the (start, end) of
+    its code and of its constant data in it. Nothing here knows any program: no address, no
+    number, no byte pattern. Only runs that look random are kept (64 random bytes hold about 57
+    different values; fewer than three quarters of the length is something else); the most
+    random-looking come first. Proof is the join."""
+    found: set[bytes] = set()
+    regs: dict[int, int] = {}                 # register -> the number it holds
+    stack: dict[int, int] = {31: 0}           # register -> its distance from the stack pointer
+    mem: dict[int, dict[int, int]] = {}       # base register -> offset -> byte
+    const_lo, const_hi = constants
+
+    def flush() -> None:
+        for cells in mem.values():
+            if len(cells) <= length:
+                continue
+            for off, value in cells.items():
+                if value != length:
+                    continue
+                try:
+                    cand = bytes(cells[o] for o in range(off - length, off))
+                except KeyError:
+                    continue
+                if len(set(cand)) >= length * 3 // 4:
+                    found.add(cand)
+        mem.clear()
+
+    def forget(reg: int) -> None:
+        regs.pop(reg, None)
+        if reg != 31:
+            stack.pop(reg, None)
+            if reg in mem:
+                flush()
+
+    def load(pairs: list[tuple[int, int]], base: int, size: int) -> None:
+        at = regs.get(base)
+        for reg, off in pairs:
+            forget(reg)
+            if at is not None and const_lo <= at + off and at + off + size <= const_hi:
+                regs[reg] = int.from_bytes(image[at + off:at + off + size], "little")
+
+    def store(base: int, off: int, reg: int, size: int) -> None:
+        if base in stack:
+            base, off = 31, off + stack[base]
+        value = 0 if reg == 31 else regs.get(reg)
+        cells = mem.setdefault(base, {})
+        for k in range(size):
+            if value is None:
+                cells.pop(off + k, None)
+            else:
+                cells[off + k] = (value >> (8 * k)) & 0xFF
+
+    def signed(v: int, bits: int) -> int:
+        return v - (1 << bits) if v >> (bits - 1) else v
+
+    start, end = code[0], code[0] + ((code[1] - code[0]) & ~3)
+    for pc, (w,) in zip(range(start, end, 4), struct.iter_unpack("<I", image[start:end])):
+        rd = w & 31
+        base = (w >> 5) & 31
+        top = w & 0x7F800000
+        if top in (0x52800000, 0x12800000, 0x72800000):          # move number / inverted / keep part
+            shift = ((w >> 21) & 3) * 16
+            imm = (w >> 5) & 0xFFFF
+            mask = 0xFFFFFFFFFFFFFFFF if w >> 31 else 0xFFFFFFFF
+            old = regs.get(rd)
+            forget(rd)
+            if rd == 31:
+                pass
+            elif top == 0x52800000:
+                regs[rd] = (imm << shift) & mask
+            elif top == 0x12800000:
+                regs[rd] = ~(imm << shift) & mask
+            elif old is not None:
+                regs[rd] = (old & ~(0xFFFF << shift) | (imm << shift)) & mask
+        elif w & 0x1F000000 == 0x10000000:                       # address of (near, or of a page)
+            rel = signed(((w >> 5) & 0x7FFFF) << 2 | (w >> 29) & 3, 21)
+            forget(rd)
+            regs[rd] = (pc & ~0xFFF) + (rel << 12) if w >> 31 else pc + rel
+        elif w & 0xBF800000 == 0x91000000:                       # add or take away a number (64-bit)
+            imm = ((w >> 10) & 0xFFF) << (12 if w & 0x400000 else 0)
+            imm = -imm if w & 0x40000000 else imm
+            number, place = regs.get(base) if base != 31 else None, stack.get(base)
+            if rd == 31:                                         # the stack pointer itself moves
+                flush()
+                stack.clear()
+                stack[31] = 0
+                continue
+            forget(rd)
+            if number is not None:
+                regs[rd] = number + imm
+            elif place is not None:
+                stack[rd] = place + imm
+        elif w & 0x3FC00000 == 0x39400000 and w >> 30 >= 2:      # load, unsigned scaled offset
+            size = 1 << (w >> 30)
+            load([(rd, ((w >> 10) & 0xFFF) * size)], base, size)
+        elif w & 0x3FE00C00 == 0x38400000 and w >> 30 >= 2:      # load, unscaled offset
+            load([(rd, signed((w >> 12) & 0x1FF, 9))], base, 1 << (w >> 30))
+        elif w & 0x7FC00000 == 0x29400000:                       # load pair, signed offset
+            size = 8 if w >> 31 else 4
+            off = signed((w >> 15) & 0x7F, 7) * size
+            load([(rd, off), ((w >> 10) & 31, off + size)], base, size)
+        elif w & 0x3FC00000 == 0x39000000:                       # store, unsigned scaled offset
+            size = 1 << (w >> 30)
+            store(base, ((w >> 10) & 0xFFF) * size, rd, size)
+        elif w & 0x3FE00C00 == 0x38000000:                       # store, unscaled offset
+            store(base, signed((w >> 12) & 0x1FF, 9), rd, 1 << (w >> 30))
+        elif w & 0x7FC00000 == 0x29000000:                       # store pair, signed offset
+            size = 8 if w >> 31 else 4
+            off = signed((w >> 15) & 0x7F, 7) * size
+            store(base, off, rd, size)
+            store(base, off + size, (w >> 10) & 31, size)
+        elif w & 0x7C000000 == 0x14000000 or w & 0xFE000000 == 0x54000000 \
+                or w & 0x7E000000 in (0x34000000, 0x36000000) or w & 0xFE1F0000 == 0xD61F0000:
+            regs.clear()                                         # any branch, call or return
+            if w & 0xFC000000 == 0x14000000 or w & 0xFFFFFC1F == 0xD65F0000:
+                flush()                                          # the straight-line stretch ends
+                stack.clear()
+                stack[31] = 0
+            else:
+                for reg in [r for r in stack if r < 19]:         # a call keeps only the saved ones
+                    del stack[reg]
+        else:
+            forget(rd)                                           # it may write its low register field
+    flush()
+    return sorted(found, key=lambda x: (-len(set(x)), x))
 
 
 def packet_verifier(raw_packet: bytes, sender_ipv4: bytes, ssid: bytes) -> Callable[[bytes], bool]:

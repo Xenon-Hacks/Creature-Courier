@@ -25,6 +25,8 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Callable
 
+from . import titles
+
 MAX_BYTES = 65536
 # (card bytes) -> the checker's read_card answer; raises CardError when it can't be asked.
 Verify = Callable[[bytes], dict]
@@ -164,7 +166,7 @@ def known_window(title: str | None, card_id) -> dict | None:
     if p is None or not isinstance(card_id, int):
         return None
     try:
-        w = json.loads(p.read_text(encoding="utf-8")).get(title or "paris", {}).get(str(card_id))
+        w = json.loads(p.read_text(encoding="utf-8")).get(titles.family(title), {}).get(str(card_id))
     except (OSError, ValueError, AttributeError):
         return None
     return w if isinstance(w, dict) and w.get("start") and w.get("end") else None

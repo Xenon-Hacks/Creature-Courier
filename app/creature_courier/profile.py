@@ -9,8 +9,8 @@
 """The user's player profile: the four player details the Generator and a trade need when no
 save is linked (owner name, 32-bit player id, owner gender, language), plus the switches a
 save would otherwise answer. Each title keeps its own profile (a player has a different name
-and id in each title): Paris in <data>/profile.json, United Kingdom in
-<data>/profile-united-kingdom.json.
+and id in each title): Paris in <data>/profile.json, the two United Kingdom titles in
+<data>/profile-united-kingdom.json and <data>/profile-united-kingdom-buckler.json.
 
 Paris has one add-on switch ("addon"). United Kingdom has two add-on parts ("addon_1" and
 "addon_2", the travel pass to each); "addon" is then true when either is. The two Honshu titles
@@ -30,9 +30,11 @@ from pathlib import Path
 
 FILE = "profile.json"
 FILES = {"paris": FILE, "united-kingdom": "profile-united-kingdom.json",
+         "united-kingdom-buckler": "profile-united-kingdom-buckler.json",
          "honshu-konoha": "profile-honshu-konoha.json", "honshu-rekka": "profile-honshu-rekka.json"}
 TITLES = tuple(FILES)
 HONSHU = ("honshu-konoha", "honshu-rekka")
+UNITED_KINGDOM = ("united-kingdom", "united-kingdom-buckler")
 SOURCES = ("trade", "manual")
 MAX_NAME = 12                 # characters the game lets a player use for their name
 MAX_NAME_HONSHU = 7
@@ -76,7 +78,7 @@ def clean(d: dict, title: str = "paris") -> dict:
     if source not in SOURCES:
         raise ProfileError("profile.bad_request")
     out = {"owner_name": name, "id32": id32, "gender": gender, "language": lang}
-    if title == "united-kingdom":
+    if title in UNITED_KINGDOM:
         a1, a2 = d.get("addon_1") is True, d.get("addon_2") is True
         out |= {"addon_1": a1, "addon_2": a2, "addon": a1 or a2}
     elif title in HONSHU:

@@ -154,13 +154,15 @@ def save_op(req, i):
         digest = hashlib.sha256(raw).hexdigest()
         # A file starting with "UKSAVE" stands in for a save of the second title.
         uk = raw.startswith(b"UKSAVE")
+        # "UKSAVEB" is a save of its sister title (the same game in its other edition).
+        uk_title = "united-kingdom-buckler" if raw.startswith(b"UKSAVEB") else "united-kingdom"
         # One starting with "HONSAVE" is a save of the two Honshu titles' shared kind: Rekka's when
         # the caller says so or the next letter is "R", Konoha's otherwise; "?" = nothing to go by.
         old = raw.startswith(b"HONSAVE")
         said = req.get("title") if req.get("title") in ("honshu-konoha", "honshu-rekka") else None
         hon = said or ("honshu-rekka" if raw[7:8] == b"R" else "honshu-konoha")
         SAVES[h]["kind"] = ".uk8" if uk else ".hn3" if old else ".pa9"     # each title has its own kind of record file
-        return {"save": h, "title": "united-kingdom" if uk else hon if old else "paris",
+        return {"save": h, "title": uk_title if uk else hon if old else "paris",
                 "title_choices": ["honshu-konoha", "honshu-rekka"] if old else None,
                 "title_sure": not (old and said is None and raw[7:8] == b"?"),
                 "can": {k: not old for k in ("generator", "cards", "odds")}, "generation": 9, "owner_name": "Tester", "owner_id": 12345, "owner_sid": 54321, "id32": 0x0102D431,
@@ -201,7 +203,7 @@ def save_op(req, i):
         raw = base64.b64decode(req["data_b64"])
         if len(raw) < 8:
             raise KeyError("bad_card")
-        kind = SAVES.get(req.get("save"), {}).get("kind", ".uk8" if req.get("title") == "united-kingdom" else ".pa9")
+        kind = SAVES.get(req.get("save"), {}).get("kind", ".uk8" if req.get("title") in ("united-kingdom", "united-kingdom-buckler") else ".pa9")
         return {"data_b64": _b64({"from": [0, 1]}), "card_id": len(raw), "file_name": f"0025-gift{kind}"}
     if op in ("read_record", "check") and "data_b64" in req:
         rec = _decode(req["data_b64"])
@@ -228,7 +230,7 @@ def save_op(req, i):
                 and prof.get("gender") in (0, 1) and prof.get("language") in range(1, 12)):
             raise KeyError("bad_request")
         # A United Kingdom profile also says which add-on parts the player can travel to.
-        if req.get("title") == "united-kingdom" and prof.get("addon_parts") not in (0, 1, 2, 3):
+        if req.get("title") in ("united-kingdom", "united-kingdom-buckler") and prof.get("addon_parts") not in (0, 1, 2, 3):
             raise KeyError("bad_request")
         h = None
     else:
@@ -368,7 +370,7 @@ def save_op(req, i):
                   "efforts": dict(zip(("hp", "atk", "def", "spa", "spd", "spe"), req.get("efforts") or [0] * 6)),
                   "stats": {k: 50 for k in ("hp", "atk", "def", "spa", "spd", "spe")},
                   "moves": [{"id": 1, "name": "Move #1"}], "checksum_ok": True})
-        kind = (".uk8" if req.get("title") == "united-kingdom" else ".pa9") if h is None else SAVES[h].get("kind", ".pa9")
+        kind = (".uk8" if req.get("title") in ("united-kingdom", "united-kingdom-buckler") else ".pa9") if h is None else SAVES[h].get("kind", ".pa9")
         made = {"data_b64": _b64(rec), "details": d, "legality": _legality(0, 1), "method": "solver", "ms": 3,
                "file_name": f"0003-made{kind}"}
         if int(req["encounter"]) == 1:

@@ -41,6 +41,7 @@ KINDS: dict[str, Kind] = {
     "keys": Kind("keys"),
     "executable": Kind("executable"),
     "executable-united-kingdom": Kind("executable-united-kingdom"),
+    "executable-united-kingdom-buckler": Kind("executable-united-kingdom-buckler"),
     "executable-honshu-konoha": Kind("executable-honshu-konoha"),
     "executable-honshu-rekka": Kind("executable-honshu-rekka"),
     "save": Kind("save", multiple=True),

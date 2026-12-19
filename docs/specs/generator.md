@@ -29,12 +29,13 @@ balls and names all come from the checker library at run time.
 owner name, 32-bit player id, owner gender, language, plus the star-roll item switch and the add-on
 switches), made from a capture trade or typed in. Each title keeps its own: Paris in
 `<data>/profile.json` (one add-on switch, `addon`), United Kingdom in
-`<data>/profile-united-kingdom.json` (one switch per add-on area, `addon_1` and `addon_2`, sent to
+`<data>/profile-united-kingdom.json` and its sister title in
+`<data>/profile-united-kingdom-buckler.json` (one switch per add-on area, `addon_1` and `addon_2`, sent to
 the checker as `addon_parts` 0-3). The checker gets `profile` instead of `save`
 and builds a plain player record from it: no save is made, read or rebuilt. A result made this way
 is kept as a file (entry `"save": null`, `"profile": true`) and can only be sent by trade:
 **Add to boxes** is refused (`save.profile_entry`). A linked save always wins over the profile.
-The checker is told the title (`"title": "united-kingdom"`; none for Paris), so a profile's
+The checker is told the title (`"title": "united-kingdom"` or `"united-kingdom-buckler"`; none for Paris), so a profile's
 creatures are that title's, and United Kingdom offers only encounters of the add-on areas the
 profile has a pass for (`not_possible_addon` otherwise). With no profile for the picked title, every
 Generator call answers `save.no_player`; the other title's profile is never used.

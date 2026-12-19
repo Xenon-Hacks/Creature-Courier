@@ -743,7 +743,7 @@ class Handler(BaseHTTPRequestHandler):
             title = a.title().id
             if title not in profile.TITLES:
                 return self._error("error.bad_request", 422)
-            switches = ("addon_1", "addon_2") if title == "united-kingdom" else ("addon",)
+            switches = ("addon_1", "addon_2") if titles.is_uk(title) else ("addon",)
             try:
                 cur = profile.load(a.data.root, title) or {}
                 d = {**cur, **{k: b[k] for k in ("owner_name", "id32", "gender", "language", *switches, "star_item") if k in b}}

@@ -30,7 +30,10 @@ class Title:
 
 TITLES: dict[str, Title] = {
     "paris": Title("paris", 2025, "executable", "2.0.2"),
+    # The two United Kingdom titles are one game in two editions: the same trade, cards and
+    # add-on, each with its own game file, saves and player profile. A save says which it is from.
     "united-kingdom": Title("united-kingdom", 2019, "executable-united-kingdom", "1.3.2"),
+    "united-kingdom-buckler": Title("united-kingdom-buckler", 2019, "executable-united-kingdom-buckler", "1.3.2"),
     # The two Honshu titles share one kind of save, which does not say which of the two it is
     # from (My files asks). A player profile stands in for a save, but the creatures a save gets
     # once only need the save. The room passphrase is read from the game file; the paste box
@@ -39,6 +42,7 @@ TITLES: dict[str, Title] = {
     "honshu-rekka": Title("honshu-rekka", 2025, "executable-honshu-rekka", "1.0.0", paste_passphrase=True, record_size=100),
 }
 DEFAULT = "paris"
+UNITED_KINGDOM = ("united-kingdom", "united-kingdom-buckler")
 EXECUTABLES = tuple(t.executable for t in TITLES.values())
 
 
@@ -47,12 +51,22 @@ def get(title: object) -> Title:
     return TITLES.get(title, TITLES[DEFAULT]) if isinstance(title, str) else TITLES[DEFAULT]
 
 
+def is_uk(title: object) -> bool:
+    """Whether this is one of the two United Kingdom titles."""
+    return title in UNITED_KINGDOM
+
+
+def family(title: object) -> str:
+    """The id the title shares with its sister title (cards and their dates are kept under it)."""
+    return "united-kingdom" if is_uk(title) else get(title).id
+
+
 def by_executable(kind: object) -> Title | None:
     """The title whose game file is this My files kind, if any."""
     return next((t for t in TITLES.values() if t.executable == kind), None)
 
 
 def listing() -> list[dict]:
-    return [{"id": t.id, "year": t.year, "executable": t.executable, "version": t.version,
+    return [{"id": t.id, "family": family(t.id), "year": t.year, "executable": t.executable, "version": t.version,
              "trade": t.trade, "profile": t.profile, "paste_passphrase": t.paste_passphrase}
             for t in TITLES.values()]

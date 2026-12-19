@@ -93,6 +93,43 @@ class TradeApi(unittest.TestCase):
         out = self.app.trades._deliver(str(self.save), bytes(range(256)) * 2)
         self.assertNotIn("evolved_to", out)
 
+    def test_the_sister_title_keeps_its_own_game_file_saves_and_profile(self):
+        # United Kingdom's two titles are one game in two editions. Each has its own game file,
+        # saves and player profile; a save of one is never loaded while the other is picked.
+        self.link_files()
+        exe = next(l for l in self.app.myfiles._links if l.kind == "executable")
+        for name, head in (("uk.sav", b"UKSAVE"), ("ukb.sav", b"UKSAVEB")):
+            (self.root / name).write_bytes(head + b"\x00" * 58)
+            self.app.myfiles._links.append(Link("save", str(self.root / name), name))
+        self.app.myfiles._links.append(Link("executable-united-kingdom", exe.path, "uk"))
+        st, r = self.req("GET", "/api/boxes/saves")
+        self.assertEqual([s["title"] for s in r["saves"]], ["paris", "united-kingdom", "united-kingdom-buckler"])
+        self.req("POST", "/api/settings", {"title": "united-kingdom"})
+        self.assertEqual(self.req("GET", "/api/boxes/all?save=2")[1]["error"], "checker.other_title")
+        self.req("POST", "/api/settings", {"title": "united-kingdom-buckler"})
+        self.assertEqual(self.req("GET", "/api/status")[1]["title"], "united-kingdom-buckler")
+        self.assertEqual(self.req("GET", "/api/boxes/all?save=1")[1]["error"], "checker.other_title")
+        self.assertEqual(self.req("GET", "/api/boxes/all?save=2")[0], 200)
+        # the first title's game file does not count for the sister title
+        st, r = self.req("POST", "/api/trade/check", {"save": 2, "source": {"box": 0, "slot": 1}})
+        self.assertEqual((st, r["error"]), (422, "trade.files_missing"))
+        self.app.myfiles._links.append(Link("executable-united-kingdom-buckler", exe.path, "ukb"))
+        st, r = self.req("POST", "/api/trade/check", {"save": 2, "source": {"box": 0, "slot": 1}})
+        self.assertEqual((st, r["result"]), (200, "pass"))
+        self.app.trades._offer_checked(2, {"box": 0, "slot": 1}, True)
+        self.assertEqual(self.app.trades._as_title(), {"title": "united-kingdom-buckler"})
+        # its own player profile, with the add-on's two parts; the first title's stays empty
+        st, r = self.req("POST", "/api/profile/set", {"owner_name": "ROBIN", "id32": 0x0BADF00D, "gender": 0,
+                                                      "language": 2, "addon_2": True})
+        self.assertEqual((st, r["title"], r["profile"]["addon_1"], r["profile"]["addon_2"], r["profile"]["addon"]),
+                         (200, "united-kingdom-buckler", False, True, True), r)
+        self.assertIsNone(profile.load(self.app.data.root, "united-kingdom"))
+        self.assertTrue((self.app.data.root / "profile-united-kingdom-buckler.json").is_file())
+        from creature_courier.generator import Generator
+        self.assertEqual(Generator.profile_args(profile.load(self.app.data.root, "united-kingdom-buckler"), "united-kingdom-buckler"),
+                         {"profile": {"owner_name": "ROBIN", "id32": 0x0BADF00D, "gender": 0, "language": 2,
+                                      "star_item": False, "addon_parts": 2}, "title": "united-kingdom-buckler"})
+
     def link_files(self):
         keys = self.root / "user.keys"
         keys.write_text("\n".join(f"{n} = {'%02x' % (i + 1) * 16}" for i, n in enumerate(crypto.NEEDED[:4])) + "\n")
@@ -262,9 +299,10 @@ class TradeApi(unittest.TestCase):
         big = Path(exe.path).read_bytes() + b"\0" * (1 << 20)      # My files wants a full-size game file
         Path(exe.path).write_bytes(big)
         st, r = self.req("GET", "/api/status")
-        self.assertEqual([x["id"] for x in r["titles"]], ["paris", "united-kingdom", "honshu-konoha", "honshu-rekka"])
+        self.assertEqual([x["id"] for x in r["titles"]], ["paris", "united-kingdom", "united-kingdom-buckler", "honshu-konoha", "honshu-rekka"])
+        self.assertEqual([x["family"] for x in r["titles"]], ["paris", "united-kingdom", "united-kingdom", "honshu-konoha", "honshu-rekka"])
         # What a title can do comes with it: the page greys out trading for one that cannot yet.
-        self.assertEqual([(x["trade"], x["profile"]) for x in r["titles"]], [(True, True), (True, True), (True, True), (True, True)])
+        self.assertEqual([(x["trade"], x["profile"]) for x in r["titles"]], [(True, True)] * 5)
         self.assertNotIn("file:executable", trade_missing()[1])
         self.req("POST", "/api/settings", {"title": "united-kingdom"})
         self.assertEqual(trade_missing()[0], "united-kingdom")

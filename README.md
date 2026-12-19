@@ -19,8 +19,8 @@ between two consoles. No internet connection, no account, no server in between.
 Around that sits a full toolbox for your save: browse your boxes, check every
 creature, make new ones the way the game would, and keep copies of what matters.
 
-**Supported titles:** Paris (2025), United Kingdom - Claymore (2019), Honshu - Konoha (2025)
-and Honshu - Rekka (2025). Pick the title at the top left. More titles are planned.
+**Supported titles:** Paris (2025), United Kingdom - Claymore (2019), United Kingdom - Buckler
+(2019), Honshu - Konoha (2025) and Honshu - Rekka (2025). Pick the title at the top left. More titles are planned.
 
 > Not affiliated with, endorsed or sponsored by any game publisher or console
 > maker. No game files, keys, saves or copyrighted assets are included. You

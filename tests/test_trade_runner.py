@@ -534,7 +534,8 @@ class SlowToAnswerUkRadio(UkRadio):
 UK_RECORD = bytes((i * 5 + 1) % 251 for i in range(344))     # a made-up record of ours, in this title's size
 
 
-def make_uk(tmp, radio, ident, party=UK_RECORD, got=None, kept=None, check=lambda r: (True, ""), captured=None):
+def make_uk(tmp, radio, ident, party=UK_RECORD, got=None, kept=None, check=lambda r: (True, ""), captured=None,
+            title="united-kingdom"):
     sec = secrets.GameSecrets(game_file(tmp), keysearch.KeyCache(tmp / "keys.json"))
 
     def deliver(r):
@@ -550,7 +551,7 @@ def make_uk(tmp, radio, ident, party=UK_RECORD, got=None, kept=None, check=lambd
     hooks = runner.Hooks(user_keys=lambda: dict(KEYS), check=check, valid_record=lambda r: True,
                          deliver=deliver, keep_unconfirmed=keep, captured=captured)
     return runner.TradeRunner(radio, sec, hooks, runner.Offer(party, capture=captured is not None), identity.card(1, "A"), ident,
-                              sleep=lambda s: None, title="united-kingdom",
+                              sleep=lambda s: None, title=title,
                               station_factory=lambda **kw: station.Station(link_factory=lambda room: AuthHost(sealed=True), **kw))
 
 
@@ -568,11 +569,11 @@ class UnitedKingdomHandshake(Fast):
         return r.snapshot(), radio
 
     def run_trade(self, party=UK_RECORD, ready_hold=4.0, after=0.3, check=lambda r: (True, ""), stalled=1.5,
-                  captured=None, **trade):
+                  captured=None, title="united-kingdom", **trade):
         ident = runner.Identity.new()
         radio = UkRadio(our_mac=ident.mac, trade=trade)
         got, kept = [], []
-        r = make_uk(self.tmp, radio, ident, party, got, kept, check, captured)
+        r = make_uk(self.tmp, radio, ident, party, got, kept, check, captured, title)
         names = ("READY_HOLD_S", "AFTER_TRADE_S")
         saved = [getattr(runner, n) for n in names], session_v8.KEEP_ALIVE_S, session_v8.SAVE_STALLED_S
         runner.READY_HOLD_S, runner.AFTER_TRADE_S = ready_hold, after
@@ -625,6 +626,16 @@ class UnitedKingdomHandshake(Fast):
         self.assertEqual(snap["step"], 8)
         self.assertEqual(kept, [])
         self.assertTrue(host.left)
+
+    def test_the_sister_title_trades_the_same_way(self):
+        # The two United Kingdom titles are one game in two editions: the same room and session.
+        party = bytes([7]) * 344
+        snap, radio, got, kept = self.run_trade(party, title="united-kingdom-buckler")
+        host = radio.console
+        self.assertEqual(snap["result"]["line"], "R_done", [x["id"] for x in snap["lines"]])
+        self.assertEqual(got, [host.offer])
+        self.assertEqual((host.their_offer, host.their_gift), (party, party))
+        self.assertEqual(kept, [])
 
     def test_the_wait_in_the_trade_screen_never_cuts_a_finished_trade_short(self):
         # A slow pick on the console used up most of the trade-screen wait; the trade then finished

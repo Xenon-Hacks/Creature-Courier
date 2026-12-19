@@ -387,7 +387,7 @@ class TradeService:
         if int(owner.get("id32", -1)) != id32 or str(owner.get("owner_name") or "") != name:
             return {"ok": False, "why": "profile.not_yours"}
         old = profile.load(self.app.data.root, title) or {}
-        keep = {k: old.get(k) is True for k in (("addon_1", "addon_2") if title == "united-kingdom" else ("addon",))}
+        keep = {k: old.get(k) is True for k in (("addon_1", "addon_2") if titles.is_uk(title) else ("addon",))}
         try:
             stored = profile.save(self.app.data.root, {
                 "owner_name": name, "id32": id32, "gender": owner.get("gender"), "language": owner.get("language"),

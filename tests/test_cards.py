@@ -164,6 +164,7 @@ def test_known_window_gives_public_event_dates_only_when_both_ends_are_known():
     assert cards.known_window("united-kingdom", 999999) is None
     assert cards.known_window("united-kingdom", "1643") is None
     assert cards.known_window("paris", 1643) is None
+    assert cards.known_window("united-kingdom-buckler", 1643) == w     # the sister title shares the cards
 
 
 def test_every_known_window_is_a_real_span_and_ends_on_the_last_day_a_card_could_be_redeemed():

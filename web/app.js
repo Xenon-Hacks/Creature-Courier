@@ -542,7 +542,7 @@ function tradePanel() {
   const panel = el("section", { class: "card trade-progress" },
     el("h3", {}, t("trade.progress")),
     // United Kingdom trades without a code: one console nearby, nothing to tell apart.
-    activeTitle() === "united-kingdom" ? el("div", { class: "bar" }, t("trade.howto_open"))
+    isUk(activeTitle()) ? el("div", { class: "bar" }, t("trade.howto_open"))
       // The two Honshu titles: the console opens a trade group and its player accepts us.
       : activeTitle().startsWith("honshu-") ? el("div", { class: "bar" }, t("trade.howto_honshu"))
       : el("div", { class: "bar" }, t("trade.howto_a"), el("strong", { class: "code" }, "1234 5678"), t("trade.howto_b")),
@@ -658,6 +658,9 @@ function activeTitle() { return state.status?.title || "paris"; }
 function titleRow(id) { return state.status?.titles?.find((x) => x.id === id); }
 // The two Honshu titles (the game of an older generation, on the console as a re-release).
 function isHonshu(title) { return String(title || "").startsWith("honshu-"); }
+// The two United Kingdom titles are one game in two editions: they share their cards and add-on.
+function titleFamily(id) { return titleRow(id)?.family || id; }
+function isUk(title) { return titleFamily(title) === "united-kingdom"; }
 
 // Titles whose player profile can stand in for a save.
 function profileTitles() { return (state.status?.titles || []).filter((x) => x.profile !== false).map((x) => x.id); }
@@ -1556,7 +1559,7 @@ const views = {
     const groups = new Map();
     for (const c of data.stored) {
       // Each title shows only its own cards; one the checker could not read is shown everywhere.
-      if (c.card?.for_title && c.card.for_title !== activeTitle()) continue;
+      if (c.card?.for_title && c.card.for_title !== titleFamily(activeTitle())) continue;
       const id = c.card ? `${c.card.for_title || ""}:${c.card.card_id}` : c.blob;
       if (!groups.has(id)) groups.set(id, []);
       groups.get(id).push(c);
@@ -1813,7 +1816,7 @@ async function profileCard() {
     p ? el("p", {}, profileLine(p, title), " ", el("span", { class: "muted" }, t(`profile.source.${p.source}`))) : null,
     // United Kingdom's add-on has two areas, each with its own pass; Paris's has one switch. The
     // Honshu titles have neither an add-on nor an item that raises ★ odds.
-    ...(p && !honshu ? (title === "united-kingdom" ? [toggle("addon_1"), toggle("addon_2")] : [toggle("addon")]) : []),
+    ...(p && !honshu ? (isUk(title) ? [toggle("addon_1"), toggle("addon_2")] : [toggle("addon")]) : []),
     p && !honshu ? toggle("star_item") : null,
     el("p", { class: "muted small" }, t(honshu ? "profile.how_honshu" : "profile.how")),
     el("div", { class: "row" }, capture,

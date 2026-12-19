@@ -34,7 +34,7 @@ APP_VERSION = ses.APP_COMM_VERSION      # the only game version we join (design 
 GAME_VERSION_LABEL = "2.0.2"            # how that version is shown to people
 # The app communication version each title's room announces. United Kingdom runs the older
 # session (0x84), which has its own handshake and trade steps (_handshake_v8).
-TITLE_APP_VERSION = {"paris": APP_VERSION, "united-kingdom": 7,
+TITLE_APP_VERSION = {"paris": APP_VERSION, "united-kingdom": 7, "united-kingdom-buckler": 7,
                      "honshu-konoha": hses.APP_VERSION, "honshu-rekka": hses.APP_VERSION}
 # The two Honshu titles: the number each game's own records carry for it. Their trade is the
 # console's wireless trade corner: the console hosts a group, we join it as its partner
@@ -406,7 +406,7 @@ class TradeRunner:
                     # turned away before the key exchange: says nothing about this candidate
                     refusals += 1
                     self._log("L_join_retry", detail=str(e).split(": ", 1)[-1][:160])
-                    if refusals >= (MAX_REFUSALS_UK if self.title == "united-kingdom" else MAX_REFUSALS):
+                    if refusals >= (MAX_REFUSALS_UK if titles.is_uk(self.title) else MAX_REFUSALS):
                         raise _Failed("L_room_refused", detail=str(e).split(": ", 1)[-1][:160]) from None
                     self.sleep(CALM_S)
                     continue
@@ -513,7 +513,7 @@ class TradeRunner:
                          "session %s, room data %d bytes %s", r.channel, r.advert.session.game_mode,
                          info.accept_policy, len(info.participants), info.max_participants,
                          r.advert.session.ssid[:4].hex(), len(info.app_data), info.app_data[:32].hex())
-                if self.title == "united-kingdom" and r.advert.session.game_mode == UK_MENU_GAME_MODE:
+                if titles.is_uk(self.title) and r.advert.session.game_mode == UK_MENU_GAME_MODE:
                     # The console's own menu room: it refuses joins until its player starts the search.
                     menu_rooms.append(r)
                     continue
@@ -689,7 +689,7 @@ class TradeRunner:
         sender's MAC. The app makes its usual handshake over it, passes the console's ready check,
         offers our creature, checks the console's, and carries the trade through its exchange and
         saving parts. It ends when the console leaves, or when a wait runs out."""
-        if self.title != "united-kingdom":
+        if not titles.is_uk(self.title):
             raise _Failed("L_session_ended", reason="unexpected session version")
         joined = station.joined
         assert joined is not None and joined.room is not None

@@ -104,7 +104,10 @@ check, message}` (message in the session language, from the checker library's lo
 - `open_save` reads the file into memory and never keeps it open. the checker library detects the game.
   If it cannot, but the file decrypts as one title's block format, the checker opens it as that
   title's game; otherwise `not_a_save`.
-- Titles are known by code name only: `paris` and `united-kingdom`. The game's own name or
+- Titles are known by code name only: `paris`, `united-kingdom`, its sister title
+  `united-kingdom-buckler` (the same game in its other edition: the same records, cards and
+  add-on, its own encounters; a save says which of the two it is from, and a card's `for_title`
+  is `united-kingdom` for both) and the two Honshu titles. The game's own name or
   initials never leave the checker. A save of either title opens, lists, checks, takes and puts
   records, writes, and has the Generator (United Kingdom adds the encounter kinds `egg` and
   `raid`; raid dens that read the same are listed once; a made creature is moved to the chosen
@@ -130,7 +133,8 @@ check, message}` (message in the session language, from the checker library's lo
 - API 3: the Generator's operations, `make_gift` and `odds` take `profile` instead of `save` when
   no save is linked: `{owner_name (1-12 characters), id32 (0-4294967295), gender (0|1), language
   (the library's language number, not 0 or 6), star_item (bool)}`, plus `addon_parts` (0-3) for
-  United Kingdom, whose profile the request marks with `"title": "united-kingdom"`. The checker builds the
+  United Kingdom, whose profile the request marks with `"title": "united-kingdom"` (or
+  `"united-kingdom-buckler"`). The checker builds the
   library's plain player record from it (never a save, not even a blank one); a bad field answers
   `bad_request`. Two operations read a received creature for the player profile:
   `record_owner` (`data_b64` → `owner_name`, `id32`, `gender`, `language`, `current_handler`,

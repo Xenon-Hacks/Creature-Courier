@@ -57,7 +57,8 @@ Rules for sending, applied from the checker's summary:
 - Gifts the game only gives through the online storage service are **never
   sent** (`cards.online_only`).
 - Cards of both titles are read (Paris and United Kingdom; the summary's
-  `for_title` says which). The Cards tab lists only the active title's cards.
+  `for_title` says which; the two United Kingdom titles share their cards under
+  `united-kingdom`). The Cards tab lists only the active title's cards.
   A gift is made only for a save of the card's own title (`card_other_title`),
   and a United Kingdom card limited to one version only for a save of that
   version (`card_other_version`). With no save linked, a card is made for the

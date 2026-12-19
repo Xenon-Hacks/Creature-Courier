@@ -82,7 +82,7 @@ class Generator:
     def profile_args(p: dict, title: str) -> dict:
         """The checker's arguments for a title's player profile (the title named when it isn't Paris)."""
         prof = {k: p[k] for k in ("owner_name", "id32", "gender", "language", "star_item")}
-        if title == "united-kingdom":
+        if title in player_profile.UNITED_KINGDOM:
             prof["addon_parts"] = player_profile.addon_parts(p)
         return {"profile": prof} | ({} if title == PROFILE_TITLE else {"title": title})
 
